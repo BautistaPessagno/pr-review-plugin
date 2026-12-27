@@ -1,9 +1,10 @@
 // The frame <-> worker contract, declared once: the panel, the custom editor and src/worker.ts
 // all read it. Every GitHub and agent call happens in the worker; frames only ask it.
 
+import type { DiffStats } from './shared/fileCategory.ts'
 import type { BatchPr } from './shared/keys.ts'
 
-export type { BatchPr }
+export type { BatchPr, DiffStats }
 
 export type PrState = 'OPEN' | 'CLOSED' | 'MERGED'
 export type ListState = 'open' | 'closed' | 'all'
@@ -91,6 +92,9 @@ export interface PrSummary {
   checks: ChecksSummary
   additions: number
   deletions: number
+  /** The lines by kind of file (implementation, tests, docs, scripts, dependencies), summed by the
+   *  worker from the PR's files; absent when GitHub did not list them. */
+  diffStats?: DiffStats
   updatedAt: string
   url: string
 }

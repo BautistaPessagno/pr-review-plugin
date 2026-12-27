@@ -11,7 +11,7 @@ import { activateWith, diffPage, LOCALE_KEY, validAttachments, validUpload } fro
 import { UploadStore } from './worker/uploads.ts'
 import { UPLOAD_CHUNK_SIZE } from './shared/attach.ts'
 import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
-import { LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
+import { LIST_FIELDS, PR_LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 import { batchIdFor } from './shared/keys.ts'
 
 type Call = { file: string; args: string[]; input?: string; cwd?: string }
@@ -174,7 +174,12 @@ const LIST_JSON = JSON.stringify([
     ],
     // lu's review was asked for again: it is pending, not an approval any more.
     reviewRequests: [{ __typename: 'User', login: 'lu' }],
-    mergeable: 'CONFLICTING'
+    mergeable: 'CONFLICTING',
+    changedFiles: 2,
+    files: [
+      { path: 'docs/guide.md', additions: 8, deletions: 2 },
+      { path: 'README.md', additions: 2, deletions: 0 }
+    ]
   }
 ])
 
@@ -259,7 +264,8 @@ test('pr.list runs gh pr list and summarizes checks', async () => {
   const w = worker([[/^gh pr list /, LIST_JSON]])
   const mounted = await w.mount()
   const out = await mounted.request('pr.list', { repo: REPO, state: 'open', limit: 30 })
-  assert.deepEqual(w.runner.calls[0].args, ['pr', 'list', '--repo', 'octo/demo', '--state', 'open', '--limit', '30', '--json', LIST_FIELDS])
+  assert.deepEqual(w.runner.calls[0].args, ['pr', 'list', '--repo', 'octo/demo', '--state', 'open', '--limit', '30', '--json', PR_LIST_FIELDS])
+  assert.ok(PR_LIST_FIELDS.split(',').includes('files') && PR_LIST_FIELDS.split(',').includes('changedFiles'), 'files, for the lines-by-kind breakdown')
   assert.equal(out.prs.length, 1)
   const pr = out.prs[0]
   assert.equal(pr.author, 'alice')
@@ -275,6 +281,12 @@ test('pr.list runs gh pr list and summarizes checks', async () => {
     { login: 'lu', kind: 'user', state: 'PENDING' }
   ])
   assert.equal(pr.mergeable, 'CONFLICTING')
+  // A docs-only PR: no implementation lines, so the badge shows the total tagged `docs`.
+  assert.deepEqual(pr.diffStats?.net, { files: 0, additions: 0, deletions: 0 })
+  assert.deepEqual(pr.diffStats?.total, { files: 2, additions: 10, deletions: 2 })
+  assert.equal(pr.diffStats?.isNonImplOnly, true)
+  assert.equal(pr.diffStats?.dominant, 'docs')
+  assert.equal(pr.diffStats?.truncated, undefined)
   assert.deepEqual(mounted.refusals, [])
   await mounted.deactivate()
 })
@@ -294,6 +306,7 @@ test('pr.get merges the PR, its review threads (GraphQL) and the viewer', async 
   assert.equal(pr.headRefOid, 'abc1234def')
   assert.equal(pr.viewer, 'erin')
   assert.deepEqual(pr.labels, ['bug'])
+  assert.deepEqual(pr.diffStats?.net, { files: 1, additions: 10, deletions: 2 }, 'lines by kind of file, from the files gh listed')
   assert.equal(pr.comments[0].author, 'bob')
   assert.equal(pr.reviews[0].state, 'APPROVED')
   assert.deepEqual(pr.threads, [
@@ -1741,8 +1754,11 @@ test('batch.open: one PR opens directly; the hub\'s "Open all tabs" opens a tab 
     })
   ))
 
-const summaryJson = (number: number, extra: Record<string, unknown> = {}) =>
-  JSON.stringify({ ...(JSON.parse(LIST_JSON) as Record<string, unknown>[])[0], number, url: `https://github.com/x/pull/${number}`, ...extra })
+// `gh pr view` with LIST_FIELDS has no files: they come from the GraphQL query.
+const summaryJson = (number: number, extra: Record<string, unknown> = {}) => {
+  const { files: _files, changedFiles: _changed, ...row } = (JSON.parse(LIST_JSON) as Record<string, unknown>[])[0]
+  return JSON.stringify({ ...row, number, url: `https://github.com/x/pull/${number}`, ...extra })
+}
 
 test('batch.load loads every row on its own: posts each one, and an error stays in its row', async () => {
   const fields = escapeRe(LIST_FIELDS)
@@ -1757,8 +1773,17 @@ test('batch.load loads every row on its own: posts each one, and an error stays 
         assert.match(query, /reviewThreads/)
         // #7 has two open conversations and a resolved one; #3 cannot be asked (the row has no count).
         if (variables.number === 3) return new Error('HTTP 502')
+        assert.match(query, /files\(first: 100\) \{ totalCount nodes \{ path additions deletions \} \}/, 'the files ride on the same query')
         const nodes = variables.number === 7 ? [{ isResolved: false }, { isResolved: true }, { isResolved: false }] : []
-        return JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } })
+        const files = {
+          totalCount: 140,
+          nodes: [
+            { path: 'src/api.ts', additions: 40, deletions: 10 },
+            { path: 'src/api.test.ts', additions: 30, deletions: 0 },
+            { path: 'pnpm-lock.yaml', additions: 900, deletions: 200 }
+          ]
+        }
+        return JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes }, files } } } })
       }
     ]
   ])
@@ -1780,6 +1805,14 @@ test('batch.load loads every row on its own: posts each one, and an error stays 
   assert.equal(out.items[0].pr?.mergeable, 'CONFLICTING')
   assert.equal(out.items[0].pr?.reviewers?.[0]?.state, 'CHANGES_REQUESTED')
   assert.equal(out.items[2].pr?.unresolvedThreads, undefined, 'a failed count leaves the row as it was')
+  // Lines by kind of file, from the same query: 100 of 140 files counted, so the breakdown says so.
+  const stats = out.items[0].pr?.diffStats
+  assert.deepEqual(stats?.net, { files: 1, additions: 40, deletions: 10 })
+  assert.deepEqual(stats?.total, { files: 3, additions: 970, deletions: 210 })
+  assert.deepEqual(stats?.byCategory.dependencies, { files: 1, additions: 900, deletions: 200 })
+  assert.equal(stats?.truncated, true)
+  assert.equal(stats?.totalFiles, 140)
+  assert.equal(out.items[2].pr?.diffStats, undefined, 'no breakdown when the query failed: the plain size shows')
   const posted = mounted.posts.filter((p) => p.event === 'batch.item').map((p) => p.payload as { id: string; index: number })
   assert.deepEqual(posted.map((p) => p.id), ['b1', 'b1', 'b1'])
   assert.deepEqual(posted.map((p) => p.index).sort(), [0, 1, 2])

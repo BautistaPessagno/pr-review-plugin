@@ -1,6 +1,7 @@
 // A group of PRs opened together (the Batch Hub): loading them a few at a time, and the context the
 // group's agent chat gets (every PR, trimmed to fit). Pure, except `mapLimit`'s timing.
 import type { DiffFileWire, PrDetail } from '../protocol.ts'
+import { diffStatsLine } from '../shared/fileCategory.ts'
 import { READ_ONLY_RULES } from './modes.ts'
 
 /** How many PRs load at once (each is one or two `gh` calls). */
@@ -83,6 +84,7 @@ export function entryContext(entry: BatchEntry, budget: number): string {
     `${head}: ${pr.title}`,
     `URL: ${pr.url} · Author: @${pr.author} · State: ${pr.isDraft ? 'DRAFT' : pr.state} · Branches: ${pr.headRefName} → ${pr.baseRefName}`,
     `Size: +${pr.additions} −${pr.deletions} in ${pr.changedFiles || files.length} files · Checks: ${pr.checks.state} · Review: ${pr.reviewDecision || 'none'}`,
+    ...(diffStatsLine(pr.diffStats) ? [diffStatsLine(pr.diffStats)] : []),
     '',
     '### Description',
     cut(pr.body.trim() || '_(no description)_', BODY_MAX),

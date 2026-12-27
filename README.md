@@ -14,6 +14,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 - **Multi-PR Batch Hub & Cross-Repo Agent Chat:** paste a Slack message with PR links from several repositories and review them all in one tab. One agent sees every PR: it catches contract mismatches between them and suggests a merge order.
 - **`+ Add PR` from any PR:** on a PR you opened on its own, add more PRs and the same tab turns into a Batch Hub. Inside a hub, add PRs to the group without going back to the list.
+- **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
 - **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
@@ -37,7 +38,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 
 - **Header:** the group title (click it to rename the group), counters for **Open**, **Checks ✓**, **Failing ✕** and **Merged**, then **Open all tabs (N)**, **Refresh all**, the theme toggle and **Agent** (`Cmd+J`).
 - **Filters:** All, Open, Failing and Merged; a chip per repository when the group spans several; and a search by title or `#number`.
-- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, the PR's status (see [Review status, at a glance](#review-status-at-a-glance)) and `+additions −deletions`. In a narrow tab the less important badges hide first, and the status badges keep their icon and names while their words move to the tooltip. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
+- **Rows:** state icon, repository badge, `#number`, title, author, a Draft, Merged or Closed badge, checks, the PR's status (see [Review status, at a glance](#review-status-at-a-glance)) and its [net lines](#net-lines-implementation-vs-tests-docs-scripts-and-dependencies) (hover for the breakdown). Next to the search, the net lines of every PR on screen, added up. In a narrow tab the less important badges hide first, and the status badges keep their icon and names while their words move to the tooltip. PRs load a few at a time, with skeletons until each arrives. A PR that fails to load shows its error in its own row, with **Retry**.
 - **Row buttons** (on hover): open the PR in a separate tab, copy its link, open it on GitHub, or remove it from the group (×).
 - **Add PR URL…** adds more PRs (one link or several). Under a short list, a tip reminds you that a whole message can be pasted. The hub remembers its PRs and title.
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
@@ -141,7 +142,23 @@ Copy a message with several PR links, for example a Slack thread asking for revi
   - `Review requested · lu` while a review is asked for and not given yet, or `Review required` when GitHub requires one and nobody is assigned. When the repository wants more approvals than it has, the approvals show next to it.
   - `Conflicts` (red) when the PR conflicts with its base branch, and `💬 3` for review conversations not resolved yet.
   - The tooltip lists every reviewer and what they said. A review that was asked for again no longer counts. When the repository requires no review, GitHub leaves its review decision empty; the badges then follow the reviews themselves.
-- Changed files grouped as implementation, tests and docs.
+- **Files changed** by kind: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated, each with its files and lines. Click a kind to open the Diff showing only those files; the chevron lists the files.
+
+## Net Lines: Implementation vs Tests, Docs, Scripts and Dependencies
+
+Like Linear, the size of a PR is the code you actually have to review. Every changed file falls into one kind, the first that matches:
+
+1. **Dependencies & generated:** lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`, `uv.lock`, `*.lock`…), snapshots (`*.snap`) and generated files (`*.gen.ts`, `routeTree.gen.ts`, `*.generated.*`, `*.min.js`, `dist/`, `build/`).
+2. **Tests:** `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.*`, `*.e2e.*`, `*.stories.*`, and `__tests__/`, `__mocks__/`, `test/`, `tests/`, `e2e/`, `cypress/`, `playwright/` and `fixtures/` folders.
+3. **Documentation:** `*.md`, `*.mdx`, `*.txt`, `*.rst`, `docs/` and `doc/`, `README`, `CHANGELOG`, `LICENSE`, `CONTRIBUTING`, `AGENTS.md` and `CLAUDE.md`.
+4. **Scripts & config:** `scripts/`, `bin/`, `.github/` and other CI folders, shell scripts, `Makefile`, `Dockerfile`, `*.config.*`, `tsconfig.json`, `package.json`, dotfiles such as `.eslintrc` or `.env*`, and hosting and monorepo config (`vercel.json`, `turbo.json`, `orca-plugin.json`…).
+5. **Implementation:** everything else.
+
+- **Where:** the PR header, the Batch Hub rows, the Batch Hub's sum of the PRs on screen, and the PR list in the sidebar.
+- **What it shows:** the implementation lines (`+142 −38`). A dotted underline means the PR also changes other kinds of files. A PR with no implementation at all shows its real total with a quiet tag (`+45 −6 docs`).
+- **Hover (or focus) it** for a card with one row per kind (files, `+additions`, `−deletions`) and the **Total**. It stays inside the window in dark and light themes.
+- **Diff filter:** `All · Implementation · Tests · Docs · Scripts · Deps` in the Diff toolbar, with only the kinds the PR has, to review the implementation first. The Overview's **Files changed** opens the Diff with a kind already picked.
+- **No extra GitHub calls:** the lines come with the queries the plugin already makes (the Batch Hub's GraphQL query reads the first 100 files of each PR, and the 5-minute cache still applies). When a PR has more than 100 files the card says the breakdown covers the first 100; once a PR's diff has loaded, its header counts every file.
 
 ## Failed CI Logs & "Ask Agent Why It Failed"
 

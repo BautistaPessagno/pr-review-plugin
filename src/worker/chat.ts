@@ -2,6 +2,7 @@
 // Devin, see agents.ts), history in orca.storage, streaming to frames with coalesced posts.
 import { randomUUID } from 'node:crypto'
 import { attachmentLabel, isUpload, toUpload } from '../shared/attach.ts'
+import { diffStatsLine } from '../shared/fileCategory.ts'
 import { t } from '../shared/i18n.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
@@ -196,6 +197,7 @@ export function buildPrompt(options: {
       `URL: ${pr.url}`,
       `Author: @${pr.author} · State: ${pr.isDraft ? 'DRAFT' : pr.state} · Branches: ${pr.headRefName} → ${pr.baseRefName}`,
       `Size: +${pr.additions} −${pr.deletions} in ${pr.changedFiles || files?.length || 0} files · Head commit: ${pr.headRefOid}`,
+      ...(diffStatsLine(pr.diffStats) ? [diffStatsLine(pr.diffStats)] : []),
       '',
       '## Description',
       truncate(pr.body.trim() || '_(no description)_', BODY_BUDGET),

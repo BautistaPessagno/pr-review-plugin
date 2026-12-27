@@ -1,6 +1,7 @@
 // Review logic the frames use, kept free of DOM so it is unit-tested: where threads attach in a
 // diff, what a line comments on, pending comments to API input, code for "ask the agent".
 import type { DiffHunk, DiffLine } from '../shared/diff.ts'
+import { CATEGORY_ORDER, fileCategory, type FileCategory } from '../shared/fileCategory.ts'
 import { t } from '../shared/i18n.ts'
 import type {
   CodeSelection,
@@ -299,33 +300,20 @@ export function hiddenBefore(hunks: DiffHunk[]): number[] {
   })
 }
 
-export type FileGroup = 'impl' | 'tests' | 'docs'
-
-const TEST_RE = /(^|\/)(__tests__|__mocks__|tests?|spec|specs|e2e|testdata|fixtures?)\/|\.(test|spec|e2e|stories)\.[a-z0-9]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb|exs?)$|Tests?\.(swift|kt|java|cs)$/i
-const DOC_RE = /\.(md|mdx|rst|adoc|txt)$|(^|\/)(docs?|documentation)\/|(^|\/)(README|CHANGELOG|LICENSE|CONTRIBUTING)(\.[a-z]+)?$/i
-
-/** Implementation, tests or docs, from the path (as Linear groups "Files changed"). */
-export function fileGroup(path: string): FileGroup {
-  if (TEST_RE.test(path)) return 'tests'
-  if (DOC_RE.test(path)) return 'docs'
-  return 'impl'
-}
-
+/** A PR's files by kind (implementation, tests, docs, scripts & config, dependencies), in
+ *  display order, as the overview's "Files changed" lists them. */
 export function groupFiles<T extends { path: string; additions: number; deletions: number }>(
   files: T[]
-): { group: FileGroup; files: T[]; additions: number; deletions: number }[] {
-  const order: FileGroup[] = ['impl', 'tests', 'docs']
-  return order
-    .map((group) => {
-      const list = files.filter((f) => fileGroup(f.path) === group)
-      return {
-        group,
-        files: list,
-        additions: list.reduce((n, f) => n + f.additions, 0),
-        deletions: list.reduce((n, f) => n + f.deletions, 0)
-      }
-    })
-    .filter((g) => g.files.length > 0)
+): { group: FileCategory; files: T[]; additions: number; deletions: number }[] {
+  return CATEGORY_ORDER.map((group) => {
+    const list = files.filter((f) => fileCategory(f.path) === group)
+    return {
+      group,
+      files: list,
+      additions: list.reduce((n, f) => n + f.additions, 0),
+      deletions: list.reduce((n, f) => n + f.deletions, 0)
+    }
+  }).filter((g) => g.files.length > 0)
 }
 
 /** Files matching an `@query` in the chat box: basename prefix first, then path contains. */

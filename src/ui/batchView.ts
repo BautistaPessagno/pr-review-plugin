@@ -2,6 +2,7 @@
 // list with counters and filters, every row loading on its own; a click opens the full PR view in
 // place, and the agent on the right sees the whole group.
 import type { BatchItem, BatchPr, PrRefWire } from '../protocol.ts'
+import { mergeDiffStats, summarizeDiffCategories, type DiffStats } from '../shared/fileCategory.ts'
 import { t, tn } from '../shared/i18n.ts'
 import { batchPrSlug, cleanBatchPrs, extractPrRefs, MAX_BATCH_PRS, type BatchPointerFile } from '../shared/keys.ts'
 import { addToGroup } from '../shared/promote.ts'
@@ -10,7 +11,8 @@ import { batchCounts, batchRepos, filterBatch, itemKey, type BatchFilter } from 
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { avatar, h, icon, relTime, replace } from './dom.ts'
 import { pasteAsOneLine } from './openBar.ts'
-import { checksBadge, PrView, stat, stateBadge, stateIcon, statusBadges } from './prView.ts'
+import { diffStat } from './diffStats.ts'
+import { checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
 import { prWebUrl } from './review.ts'
 import { afterPaint, batchUiKey, cleanBatchUiState, uiStates, type BatchUiState } from './uiState.ts'
 
@@ -81,6 +83,8 @@ export class BatchView {
   private actionsSlot = h('div', { class: 'bh-top-actions' })
   private tabsSlot = h('div', { class: 'bh-tabs' })
   private reposSlot = h('div', { class: 'bh-repos' })
+  /** The lines of the PRs shown, summed (implementation first, the rest on hover). */
+  private sumSlot = h('div', { class: 'bh-sum' })
   private searchInput: HTMLInputElement
   private main: HTMLElement
   private listEl: HTMLElement
@@ -120,6 +124,7 @@ export class BatchView {
       this.tabsSlot,
       this.reposSlot,
       h('span', { class: 'grow' }),
+      this.sumSlot,
       h('div', { class: 'field bh-search' }, icon('search', 13), this.searchInput)
     )
     this.listEl = h('div', { class: 'bh-list', role: 'list' })
@@ -668,6 +673,7 @@ export class BatchView {
   }
 
   private renderList(): void {
+    this.renderSum(this.prs.length ? this.visible() : [])
     // A short list leaves room to say how to add many PRs at once; a long one does not need it.
     if (this.hintEl) this.hintEl.hidden = this.prs.length > HINT_UP_TO
     if (this.prs.length === 0) {
@@ -705,6 +711,20 @@ export class BatchView {
       return
     }
     replace(this.listEl, rows.map((p) => this.rowEl(p)))
+  }
+
+  /** The PRs shown, added up. A PR whose files GitHub did not list counts its plain size as
+   *  implementation (one file), so the total stays right. */
+  private renderSum(rows: BatchPr[]): void {
+    const list: DiffStats[] = []
+    for (const p of rows) {
+      const pr = this.items.get(itemKey(batchPrSlug(p), p.number))?.pr
+      if (!pr) continue
+      list.push(pr.diffStats ?? summarizeDiffCategories([{ path: `${pr.number}`, additions: pr.additions, deletions: pr.deletions }]))
+    }
+    const sum = list.length > 1 ? mergeDiffStats(list) : null
+    replace(this.sumSlot, sum && sum.total.files > 0 ? [h('span', null, t('stats.hubTitle')), diffStat(sum, sum.total)] : null)
+    this.sumSlot.hidden = !sum || sum.total.files === 0
   }
 
   private actions(p: BatchPr): HTMLElement {
@@ -787,7 +807,7 @@ export class BatchView {
       ),
       // An open PR needs no state badge: the row icon already shows it.
       h('div', { class: 'bh-badges' }, pr.state === 'OPEN' && !pr.isDraft ? null : tag(stateBadge(pr), 'bh-state'), checks, ...statusBadges(pr).map((el) => tag(el, 'bh-review'))),
-      stat(pr.additions, pr.deletions),
+      diffStat(pr.diffStats, pr),
       this.actions(p)
     )
   }

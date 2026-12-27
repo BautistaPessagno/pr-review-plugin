@@ -18,6 +18,7 @@ import type {
   ReviewThread,
   ThreadComment
 } from '../protocol.ts'
+import { summarizeDiffCategories, type DiffStats } from '../shared/fileCategory.ts'
 import { t } from '../shared/i18n.ts'
 import { DEFAULT_HOST, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { summarizeChecks } from './checks.ts'
@@ -42,10 +43,17 @@ export const LIST_FIELDS = [
   'mergeable'
 ].join(',')
 
-/** How many review conversations are still open: one light query for a Batch Hub row. */
-export const UNRESOLVED_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+/** `pr list` also reads each PR's files (first 100) for the lines-by-kind breakdown. */
+export const PR_LIST_FIELDS = `${LIST_FIELDS},files,changedFiles`
+
+/** How many review conversations are still open, and the files' lines (first 100, for the
+ *  implementation / tests / docs breakdown): one light query for a Batch Hub row. */
+export const ROW_EXTRAS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) { reviewThreads(first: 100) { nodes { isResolved } } }
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) { nodes { isResolved } }
+      files(first: 100) { totalCount nodes { path additions deletions } }
+    }
   }
 }`
 
@@ -131,6 +139,18 @@ function str(value: unknown): string {
 
 type RawPr = Record<string, unknown>
 
+/** The breakdown of the files GitHub listed (`files` of `gh --json` or a GraphQL connection's
+ *  nodes), truncated when the PR has more; null when it listed none. */
+export function diffStatsOf(files: unknown, totalFiles: unknown): DiffStats | null {
+  const list = (Array.isArray(files) ? files : []) as Record<string, unknown>[]
+  if (list.length === 0) return null
+  const stats = summarizeDiffCategories(
+    list.map((f) => ({ path: str(f?.path), additions: num(f?.additions), deletions: num(f?.deletions) })),
+    { totalFiles: num(totalFiles) }
+  )
+  return stats.total.files > 0 ? stats : null
+}
+
 export function toSummary(raw: RawPr, withCheckItems = false): PrSummary {
   const author = raw.author as Author
   return {
@@ -148,9 +168,14 @@ export function toSummary(raw: RawPr, withCheckItems = false): PrSummary {
     checks: summarizeChecks(raw.statusCheckRollup, withCheckItems),
     additions: num(raw.additions),
     deletions: num(raw.deletions),
+    ...withStats(diffStatsOf(raw.files, raw.changedFiles)),
     updatedAt: str(raw.updatedAt),
     url: str(raw.url)
   }
+}
+
+function withStats(stats: DiffStats | null): { diffStats?: DiffStats } {
+  return stats ? { diffStats: stats } : {}
 }
 
 function toThreadComment(raw: Record<string, unknown>): ThreadComment {
@@ -321,7 +346,7 @@ export class GitHub {
       '--limit',
       String(limit),
       '--json',
-      LIST_FIELDS
+      PR_LIST_FIELDS
     ]
     const search = (options.search ?? '').trim()
     if (search) args.push('--search', search)
@@ -329,25 +354,41 @@ export class GitHub {
     return raw.map((pr) => toSummary(pr))
   }
 
-  /** One PR's row fields (state, checks, review, size): one `gh pr view`, for the Batch Hub. */
+  /** One PR's row fields (state, checks, review, size): one `gh pr view` and one GraphQL query
+   *  (open conversations and the files' lines), for the Batch Hub. */
   async summary(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrSummary> {
-    const [raw, unresolved] = await Promise.all([
+    const [raw, extras] = await Promise.all([
       this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', LIST_FIELDS], { signal }),
-      this.unresolvedThreads(ref, number, signal)
+      this.rowExtras(ref, number, signal)
     ])
-    return { ...toSummary(raw), ...(unresolved === null ? {} : { unresolvedThreads: unresolved }) }
+    return {
+      ...toSummary(raw),
+      ...(extras.unresolved === null ? {} : { unresolvedThreads: extras.unresolved }),
+      ...withStats(extras.stats)
+    }
   }
 
-  /** Open review conversations (first 100), or null when GitHub would not say: the row then
-   *  simply shows no count. */
-  async unresolvedThreads(ref: RepoRef, number: number, signal?: AbortSignal): Promise<number | null> {
-    type Out = { repository?: { pullRequest?: { reviewThreads?: { nodes?: { isResolved?: boolean }[] } } } }
+  /** Open review conversations (first 100) and the lines by kind of file (first 100 files), or
+   *  null for what GitHub would not say: the row then simply shows no count, or the plain size. */
+  async rowExtras(ref: RepoRef, number: number, signal?: AbortSignal): Promise<{ unresolved: number | null; stats: DiffStats | null }> {
+    type Out = {
+      repository?: {
+        pullRequest?: {
+          reviewThreads?: { nodes?: { isResolved?: boolean }[] }
+          files?: { totalCount?: number; nodes?: unknown[] } | null
+        }
+      }
+    }
     try {
-      const data = await this.graphql<Out>(ref, UNRESOLVED_QUERY, { owner: ref.owner, repo: ref.repo, number }, signal)
-      const nodes = data.repository?.pullRequest?.reviewThreads?.nodes
-      return Array.isArray(nodes) ? nodes.filter((n) => n && n.isResolved === false).length : null
+      const data = await this.graphql<Out>(ref, ROW_EXTRAS_QUERY, { owner: ref.owner, repo: ref.repo, number }, signal)
+      const pr = data.repository?.pullRequest
+      const nodes = pr?.reviewThreads?.nodes
+      return {
+        unresolved: Array.isArray(nodes) ? nodes.filter((n) => n && n.isResolved === false).length : null,
+        stats: diffStatsOf(pr?.files?.nodes, pr?.files?.totalCount)
+      }
     } catch {
-      return null
+      return { unresolved: null, stats: null }
     }
   }
 

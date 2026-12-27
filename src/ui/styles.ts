@@ -377,6 +377,48 @@ a { color: var(--primary); }
 .adds { color: var(--green); font-family: var(--mono); font-size: 11.5px; }
 .dels { color: var(--red); font-family: var(--mono); font-size: 11.5px; }
 .stat { display: inline-flex; gap: 6px; font-family: var(--mono); font-size: 11.5px; flex: none; white-space: nowrap; }
+.badge.stat-badge { gap: 5px; }
+.badge.stat-badge .stat { font-size: inherit; }
+/* lines by kind of file: the implementation lines, a dotted underline when there is more, and
+   the hover card with every category (Linear-style) */
+.dstat { align-items: baseline; border-radius: 4px; }
+.dstat[tabindex] { cursor: default; }
+.dstat[tabindex]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.dstat.partial > .c-add, .dstat.partial > .c-del { text-decoration: underline dotted; text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.dstat-tag { align-self: center; font-family: var(--sans); font-size: 10.5px; line-height: 16px; padding: 0 5px; border-radius: 4px; color: var(--muted-fg); background: var(--surface-2); }
+.dsc {
+  position: fixed; z-index: 1000; min-width: 250px; max-width: calc(100vw - 16px); padding: 9px 11px 8px;
+  background-color: var(--pop-base); background-image: linear-gradient(var(--pop), var(--pop)); color: var(--pop-fg);
+  border: 1px solid var(--line-strong); border-radius: 9px; box-shadow: var(--shadow);
+  font-size: 12px; line-height: 1.35; pointer-events: none; animation: pop-in .1s ease-out; text-align: left;
+}
+.dsc-title { font-size: 11px; font-weight: 500; color: var(--muted-fg); margin: 0 0 5px; }
+.dsc-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; column-gap: 14px; row-gap: 3px; align-items: baseline; }
+.dsc-row { display: contents; }
+.dsc-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsc-files { color: var(--muted-fg); font-size: 11.5px; text-align: right; white-space: nowrap; }
+.dsc-add, .dsc-del { font-family: var(--mono); font-size: 11.5px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dsc-sep { grid-column: 1 / -1; height: 1px; background: var(--line); margin: 3px 0 2px; }
+.dsc-total .dsc-name { font-weight: 560; }
+.dsc-total .dsc-files { color: var(--pop-fg); }
+.dsc-foot { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted-fg); max-width: 300px; }
+/* the Diff's filter by kind of file */
+.cat-filter { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--surface-2); flex: none; }
+.cat-filter button { height: 22px; padding: 0 8px; border: 0; border-radius: 5px; background: transparent; color: var(--muted-fg); font-size: 11.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.cat-filter button:hover { color: var(--fg); }
+.cat-filter button.on { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.cat-filter button:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
+.cat-filter .count { font-size: 10.5px; color: var(--muted-fg); }
+.filter-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+/* the overview rail: a category row opens the Diff filtered; its chevron shows the files */
+.rail-cat { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.rail-cat:hover { background: var(--surface-2); }
+.rail-cat .rail-row:hover { background: transparent; }
+.rail-cat .rail-fold { width: 22px; height: 28px; padding: 0; justify-content: center; flex: none; }
+.rail-cat .rail-row.clickable:not(.rail-fold) { flex: 1; padding-left: 2px; }
+/* the Batch Hub's sum of the PRs shown */
+.bh-sum { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted-fg); flex: none; }
+.prv.compact .bh-sum > span:first-child { display: none; }
 .avatar {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   border-radius: 50%; color: #fff; font-weight: 600; letter-spacing: -0.02em;

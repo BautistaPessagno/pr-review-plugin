@@ -25,6 +25,7 @@ import type {
 import { prStatus, whoShort } from '../shared/approvals.ts'
 import { ownsComment, type CommentKind } from '../shared/comments.ts'
 import { askWhyPrompt, checkKey, checkLogAttachment, logSourceLabel } from './checkLog.ts'
+import { fileCategory, summarizeDiffCategories, type DiffStats, type FileCategory } from '../shared/fileCategory.ts'
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
@@ -32,6 +33,7 @@ import { AddPrPop } from './addPrPop.ts'
 import { ChatView } from './chatView.ts'
 import { anchoredScrollTop, anchorTarget } from './collapseAnchor.ts'
 import { DefinitionView } from './definitionView.ts'
+import { categoryLabel, categoryShort, diffStat, filterChoices } from './diffStats.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
 import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
 import { isSubmitKey } from './keys.ts'
@@ -100,7 +102,6 @@ const SPLIT_MIN = 760
 const TREE_WIDTH = 260
 /** Input that means the reader moves on: a file picked in the tree stops holding the mark. */
 const SPY_RELEASE = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
-const GROUP_LABELS = { impl: 'Implementation', tests: 'Tests', docs: 'Docs' } as const
 
 export function stateBadge(pr: { state: string; isDraft: boolean }, big = false): HTMLElement {
   const cls = big ? 'badge big' : 'badge'
@@ -238,6 +239,10 @@ export class PrView {
   private treeFolded = new Set<string>()
   private openCommits = new Set<string>()
   private openGroups = new Set<string>()
+  /** The Diff shows only this kind of file (null: every file). */
+  private catFilter: FileCategory | null = null
+  /** The full diff's breakdown, computed once per diff load. */
+  private statsMemo: { files: DiffFileWire[]; stats: DiffStats } | null = null
   private checksOpen = false
   private selectedFile: string | null = null
   private compact = false
@@ -554,6 +559,7 @@ export class PrView {
     }
     this.loadingDiff = false
     if (this.disposed) return
+    this.renderTop()
     this.renderNav()
     if (this.tab === 'diff' && !this.commit) {
       const keep = quiet ? this.keepDiffScroll() : null
@@ -610,6 +616,30 @@ export class PrView {
 
   private currentFiles(): DiffFileWire[] {
     return this.commit ? (this.commitFiles.get(this.commit) ?? []) : this.files
+  }
+
+  /** The files the Diff lists: every file, or one kind of file. */
+  private shownFiles(): DiffFileWire[] {
+    const files = this.currentFiles()
+    const only = this.catFilter
+    return only ? files.filter((f) => fileCategory(f.path) === only) : files
+  }
+
+  /** The PR's lines by kind of file: from the whole diff once it loaded (every file), else as
+   *  the worker summed GitHub's list (maybe the first 100 files). */
+  private prStats(): DiffStats | undefined {
+    if (this.files.length === 0) return this.pr?.diffStats
+    if (this.statsMemo?.files !== this.files) this.statsMemo = { files: this.files, stats: summarizeDiffCategories(this.files) }
+    return this.statsMemo.stats
+  }
+
+  /** Opens the Diff on one kind of file (null: all of them). */
+  private showCategory(cat: FileCategory | null): void {
+    this.catFilter = cat
+    this.spyHold = null
+    if (this.tab !== 'diff') this.setTab('diff')
+    else this.redrawDiffs()
+    this.filesMain?.scrollTo({ top: 0 })
   }
 
   private async refresh(): Promise<void> {
@@ -1249,7 +1279,7 @@ export class PrView {
             ? h('span', { class: 'skeleton', style: 'width:240px;height:13px;display:inline-block' })
             : h('span', { class: 'c-red' }, this.error ?? `${o.repo}#${o.number}`)
       ),
-      pr ? stat(pr.additions, pr.deletions) : null,
+      pr ? diffStat(this.prStats(), pr, 'top-stat') : null,
       pr && pr.state === 'OPEN' ? h('span', { class: 'top-status' }, statusBadges(pr)) : null,
       h('span', { class: 'grow' }),
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
@@ -2076,30 +2106,46 @@ export class PrView {
         h(
           'div',
           { class: 'rail-section', 'data-rail-files': '' },
-          h('div', { class: 'rail-h' }, 'Files changed', h('span', { class: 'grow' }), stat(pr.additions, pr.deletions)),
+          h('div', { class: 'rail-h' }, 'Files changed', h('span', { class: 'grow' }), diffStat(this.prStats(), pr)),
           groups.length === 0
             ? h('div', { class: 'rail-row muted' }, this.loadingDiff ? t('common.loading') : t('rail.noFiles'))
             : groups.map((g) => {
                 const open = this.openGroups.has(g.group)
+                const label = categoryLabel(g.group)
                 return h(
                   'div',
                   null,
                   h(
-                    'button',
-                    {
-                      class: 'rail-row clickable',
-                      'aria-expanded': open ? 'true' : 'false',
-                      onClick: () => {
-                        if (open) this.openGroups.delete(g.group)
-                        else this.openGroups.add(g.group)
-                        this.updateRailFiles()
-                      }
-                    },
-                    icon(open ? 'chevron-down' : 'chevron-right', 12, 'muted'),
-                    h('span', null, GROUP_LABELS[g.group]),
-                    h('span', { class: 'count' }, g.files.length),
-                    h('span', { class: 'grow' }),
-                    stat(g.additions, g.deletions)
+                    'div',
+                    { class: 'rail-cat' },
+                    h(
+                      'button',
+                      {
+                        class: 'rail-row clickable rail-fold',
+                        title: t('rail.showFiles'),
+                        'aria-label': `${t('rail.showFiles')}: ${label}`,
+                        'aria-expanded': open ? 'true' : 'false',
+                        onClick: () => {
+                          if (open) this.openGroups.delete(g.group)
+                          else this.openGroups.add(g.group)
+                          this.updateRailFiles()
+                        }
+                      },
+                      icon(open ? 'chevron-down' : 'chevron-right', 12, 'muted')
+                    ),
+                    h(
+                      'button',
+                      {
+                        class: 'rail-row clickable',
+                        title: t('rail.filterDiff', { cat: label }),
+                        'data-rail-cat': g.group,
+                        onClick: () => this.showCategory(groups.length > 1 ? g.group : null)
+                      },
+                      h('span', { class: 'ellipsis' }, label),
+                      h('span', { class: 'count' }, g.files.length),
+                      h('span', { class: 'grow' }),
+                      stat(g.additions, g.deletions)
+                    )
                   ),
                   open
                     ? h(
@@ -2339,7 +2385,10 @@ export class PrView {
   }
 
   private diffView(): HTMLElement {
-    const files = this.currentFiles()
+    const all = this.currentFiles()
+    // A filter left on a kind this list does not have (another commit) lets every file show.
+    if (this.catFilter && all.length > 0 && !all.some((f) => fileCategory(f.path) === this.catFilter)) this.catFilter = null
+    const files = this.shownFiles()
     const toolbar = h('div', { class: 'diff-toolbar' })
     const col = h('div', { class: 'files-col' })
     this.filesMain = col
@@ -2394,8 +2443,8 @@ export class PrView {
       { root: col, rootMargin: '1200px 0px' }
     )
     for (const file of files) col.appendChild(this.fileBlock(file))
-    if (!this.commit) {
-      const paths = new Set(files.map((f) => f.path))
+    if (!this.commit && !this.catFilter) {
+      const paths = new Set(all.map((f) => f.path))
       const orphan = (this.pr?.threads ?? []).filter((t) => !paths.has(t.path))
       if (orphan.length > 0) {
         col.appendChild(
@@ -2430,6 +2479,7 @@ export class PrView {
 
   private fillToolbar(bar: HTMLElement): void {
     const files = this.currentFiles()
+    const shown = this.shownFiles()
     const pr = this.pr
     const reviewed = files.filter((f) => this.viewed[f.path]).length
     const pct = files.length ? Math.round((reviewed / files.length) * 100) : 0
@@ -2505,8 +2555,9 @@ export class PrView {
         },
         icon('tree', 13),
         'Files',
-        h('span', { class: 'count' }, files.length)
+        h('span', { class: 'count' }, shown.length)
       ),
+      this.categoryFilter(files),
       pr && pr.commits.length > 0
         ? h(
             'div',
@@ -2563,6 +2614,37 @@ export class PrView {
     )
   }
 
+  /** `All · Implementation · Tests · Docs · Scripts · Deps`: only the kinds this list has. */
+  private categoryFilter(files: DiffFileWire[]): HTMLElement | null {
+    const choices = filterChoices(summarizeDiffCategories(files))
+    if (!choices) return null
+    const counts = new Map<FileCategory, number>()
+    for (const f of files) {
+      const cat = fileCategory(f.path)
+      counts.set(cat, (counts.get(cat) ?? 0) + 1)
+    }
+    const pill = (cat: FileCategory | null, label: string, title: string, count: number) =>
+      h(
+        'button',
+        {
+          class: this.catFilter === cat ? 'on' : '',
+          title,
+          'aria-pressed': this.catFilter === cat ? 'true' : 'false',
+          onClick: () => {
+            if (this.catFilter !== cat) this.showCategory(cat)
+          }
+        },
+        label,
+        this.compact ? null : h('span', { class: 'count' }, count)
+      )
+    return h(
+      'div',
+      { class: 'cat-filter', role: 'group', 'aria-label': t('diff.filterAria') },
+      pill(null, t('diff.filterAll'), t('diff.filterAll'), files.length),
+      choices.map((c) => pill(c, categoryShort(c), categoryLabel(c), counts.get(c) ?? 0))
+    )
+  }
+
   private setDiffMode(mode: 'unified' | 'split'): void {
     if (this.prefs.diffMode === mode) return
     this.prefs.diffMode = mode
@@ -2604,7 +2686,7 @@ export class PrView {
   }
 
   private collapseAll(collapse: boolean): void {
-    for (const f of this.currentFiles()) {
+    for (const f of this.shownFiles()) {
       if (collapse) {
         this.collapsed.add(f.path)
         this.expanded.delete(f.path)
@@ -2670,7 +2752,7 @@ export class PrView {
     const tree = this.main.querySelector('.files-tree') ?? this.main.querySelector('.tree-card')
     if (!tree) return
     const scroll = tree.scrollTop
-    tree.replaceChildren(this.treeEl(this.currentFiles()))
+    tree.replaceChildren(this.treeEl(this.shownFiles()))
     tree.scrollTop = scroll
   }
 
@@ -2881,6 +2963,10 @@ export class PrView {
   }
 
   private scrollToFile(path: string, threadId?: string): void {
+    if (this.catFilter && this.tab === 'diff' && fileCategory(path) !== this.catFilter) {
+      this.catFilter = null
+      this.renderMain()
+    }
     this.selectedFile = path
     if (this.isCollapsed(path)) {
       this.collapsed.delete(path)

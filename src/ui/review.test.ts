@@ -11,7 +11,6 @@ import {
   codeFor,
   commentPreview,
   defaultMergeMessage,
-  fileGroup,
   flattenTree,
   groupFiles,
   hiddenBefore,
@@ -172,19 +171,22 @@ test('hunk separators count the unchanged lines between hunks', () => {
   assert.deepEqual(hiddenBefore(two), [4, 33])
 })
 
-test('files group into implementation, tests and docs', () => {
-  assert.equal(fileGroup('src/ui/review.ts'), 'impl')
-  assert.equal(fileGroup('src/ui/review.test.ts'), 'tests')
-  assert.equal(fileGroup('tests/test_api.py'), 'tests')
-  assert.equal(fileGroup('pkg/server_test.go'), 'tests')
-  assert.equal(fileGroup('docs/setup.md'), 'docs')
-  assert.equal(fileGroup('README.md'), 'docs')
+test('files group by kind, in display order (implementation, tests, docs, scripts, dependencies)', () => {
   const groups = groupFiles([
     { path: 'a.ts', additions: 3, deletions: 1 },
     { path: 'README.md', additions: 2, deletions: 0 },
+    { path: 'pnpm-lock.yaml', additions: 400, deletions: 90 },
+    { path: 'src/a.test.ts', additions: 5, deletions: 0 },
+    { path: 'package.json', additions: 1, deletions: 1 },
     { path: 'b.ts', additions: 1, deletions: 1 }
   ])
-  assert.deepEqual(groups.map((g) => [g.group, g.files.length, g.additions, g.deletions]), [['impl', 2, 4, 2], ['docs', 1, 2, 0]])
+  assert.deepEqual(groups.map((g) => [g.group, g.files.length, g.additions, g.deletions]), [
+    ['implementation', 2, 4, 2],
+    ['tests', 1, 5, 0],
+    ['docs', 1, 2, 0],
+    ['scripts', 1, 1, 1],
+    ['dependencies', 1, 400, 90]
+  ])
 })
 
 test('@ mentions find the query before the caret and match changed files', () => {
