@@ -1,6 +1,6 @@
 # PR Review for Orca
 
-Review GitHub pull requests inside [Orca](https://www.onorca.dev) in a dense, Linear-style layout, with a multi-agent AI chat beside every PR.
+Review GitHub pull requests and GitLab merge requests inside [Orca](https://www.onorca.dev) in a dense, Linear-style layout, with a multi-agent AI chat beside every change request.
 
 ![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat explaining a race between replicas](assets/cover.png)
 
@@ -14,6 +14,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 - **Multi-PR Batch Hub & Cross-Repo Agent Chat:** paste a Slack message with PR links from several repositories and review them all in one tab. One agent sees every PR: it catches contract mismatches between them and suggests a merge order.
 - **`+ Add PR` from any PR:** on a PR you opened on its own, add more PRs and the same tab turns into a Batch Hub. Inside a hub, add PRs to the group without going back to the list.
+- **Batch PR Switcher:** inside a hub, `‹  2 / 8 · repo#412 ▾  ›` in the PR header moves to the previous or next PR, or opens a searchable list of the whole group to jump straight to any of them.
 - **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
@@ -25,6 +26,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **Custom review instructions:** one setting adds your house rules to every PR and Batch Hub chat.
 - **Squash, merge or rebase** with an editable commit message.
 - **One agent / model / effort picker** for Claude Code, Codex, Antigravity and Devin, with `@file` and line-range context, and pasted or dropped images and files.
+- **GitHub and GitLab support:** GitHub uses `gh`, GitLab uses the authenticated `glab` CLI. GitLab.com and matching hostnames are detected automatically. Self-managed GitLab hosts can be selected in settings.
 - **Quick actions:** the current branch's PR in the status bar, `Cmd+Option+Shift+P` / `R`, and a PR link bar in the sidebar panel.
 - **Dark, Light and Auto** themes, and an **English & Spanish** UI.
 
@@ -44,6 +46,8 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
 
 **Drill into any PR without leaving the hub.** Click a row and the full PR view opens in the same tab: overview, diff, comments, merge and its own agent chat. **← All PRs (N)** takes you back to the group. The small **+** next to it adds more PRs to the group right there; the count updates and you stay on the PR.
+
+**Move through the group from the PR itself.** Next to **← All PRs (N)**, the Batch PR Switcher shows `‹  2 / 8 · repo#412 ▾  ›`. **‹** and **›** open the previous and next PR of the group in place (they stop at the first and last). The centre button opens a compact list of every PR in the group: repo badge, `#number`, title, state, checks and review, with **✓** on the one you are reading. From 7 PRs up it has a search field (`#412`, the repo, the title or the author). Click a row, or use `↑` / `↓` and `Enter`, to jump straight to that PR; `Esc` or a click outside closes the list. Pointing at an arrow or a row asks for that PR ahead, so the jump opens from the cache, and the tab remembers which PR was open.
 
 **Start a hub from the PR you are on.** A PR opened on its own has **+ Add PR** in its header, next to **Copy link** and **GitHub**. It opens a small popover: paste one PR link, several, `owner/repo#123`, or a whole message, then press `Enter`, `Cmd+Enter` or **Add**. **Paste from clipboard** reads the PR links on the clipboard and adds them in one click. The tab's `.pr-review.json` becomes a group (`"kind": "batch"`) in place: the PR you were on comes first, then the new ones, without repeats. The Batch Hub opens in the same tab, with every PR and the group's agent chat. No new window, and your PR is the first row. If the file is read-only, the group opens in a new Batch Hub tab instead.
 
@@ -181,7 +185,8 @@ PR Review's settings are in Orca's plugin settings.
 | --- | --- | --- |
 | **Where to open PR tabs** (`openLocation`) | **Current workspace (stay where I am)** (default), Matching repository workspace | Where a copied or pasted PR link opens its tab. *Current* keeps you in the active workspace; the PR repo's workspace, or the first local one, is used only when no workspace is active. *Matching repository* jumps to a workspace of the PR's repository when Orca has one. Either way, the agent chat and Go to Definition use a local checkout of the PR's repository. |
 | **When opening multiple PRs** (`multiPrBehavior`) | **Open Batch Hub (recommended)** (default), Open all as separate tabs | What several links at once do: open a Batch Hub, or a tab per PR (at most 10). |
-| **Path to gh** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
+| **Path to gh** / **Path to glab** / **Path to claude** | a path | Leave empty to find the CLIs on `PATH` and in the usual install folders. |
+| **Code hosting provider** (`provider`) | **Auto detect** (default), GitHub, GitLab | Select GitLab for a self-managed GitLab host that cannot be identified from its hostname. |
 | **Chat model** | a model alias | The Claude model when the picker is on Default. |
 | **Custom review instructions** (`reviewInstructions`) | text, up to 4,000 characters (empty by default) | Extra instructions added to every PR and Batch Hub agent chat, for every agent: for example always check auth, migrations, edge cases, or the reply language. |
 | **Agent for "Launch agent in workspace"** | Claude Code, Codex, Gemini, OpenCode, Cursor, Copilot | The agent Orca starts when you want code changed. |
@@ -189,7 +194,8 @@ PR Review's settings are in Orca's plugin settings.
 ## Requirements
 
 - [Orca](https://www.onorca.dev) 1.4.300 or later.
-- The [GitHub CLI](https://cli.github.com), signed in: `gh auth status`.
+- For GitHub repositories, the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
+- For GitLab repositories, the [GitLab CLI](https://gitlab.com/gitlab-org/cli) signed in with `glab auth login`. GitLab links use `/-/merge_requests/123`, and nested namespaces such as `group/subgroup/project` are supported.
 - For the chat, at least one agent CLI installed and signed in: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), Antigravity (`agy`) or Devin (`devin`).
 
 ## Install
@@ -199,6 +205,20 @@ orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
 Orca shows what the plugin can access and asks you to approve it. Then open the **PR Review** panel in the right sidebar and pick a PR.
+
+### GitLab
+
+Install and authenticate `glab` before opening a GitLab merge request:
+
+```sh
+glab auth login
+```
+
+Auto detect recognizes the default host from `glab config get host --global` as well as GitLab.com and `gitlab.*` hosts. Restart the plugin after changing that default. For another self-managed host, select **GitLab** in **Code hosting provider**. Set **Path to glab** only when the executable is not on `PATH`.
+
+With Orca Desktop on Windows, local `\\wsl.localhost\<distro>\…` and `\\wsl$\<distro>\…` workspaces use Git in that distribution. GitLab requests use the Windows worker's `glab.exe` login, so an existing WSL `glab` login can stay separate. A paired remote runtime is a separate host.
+
+GitLab supports the main review flow in this plugin, including discussions, inline comments, replies, resolving threads, approvals, request changes, diffs, file lookup and merge actions. It also has the newer features: net implementation lines with the hover breakdown, reviewer and approval badges (from the MR's reviewers and approvals), open-discussion counts and conflicts in Batch Hub rows, Edit and Delete on your own comments, Mark as draft / Ready for review (`mergeRequestSetDraft`), and the failed jobs' logs of a pipeline in the check log viewer (with a link to the pipeline when there is no log to show). GitHub and GitLab repositories can sit in the same Batch Hub; the worker's cache keys always carry the host, so they never mix. Request changes uses GitLab's GraphQL `mergeRequestRequestChanges` mutation and requires the current user to be an eligible reviewer. Whether it blocks merging depends on the project's GitLab approval and merge-check settings.
 
 ## Keyboard Shortcuts
 

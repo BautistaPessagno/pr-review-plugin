@@ -23,6 +23,7 @@ import { t } from '../shared/i18n.ts'
 import { DEFAULT_HOST, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type RunOptions, type Runner } from './exec.ts'
+import type { PullRequestProvider } from './gitlab.ts'
 
 export const LIST_FIELDS = [
   'number',
@@ -277,7 +278,7 @@ export interface GitHubDeps {
   gh: () => Promise<string>
 }
 
-export class GitHub {
+export class GitHub implements PullRequestProvider {
   private viewers = new Map<string, string | null>()
 
   private readonly deps: GitHubDeps
@@ -525,7 +526,7 @@ export class GitHub {
   }
 
   /** The commit a PR's diff starts from: the merge base of its base branch and head. */
-  async mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal): Promise<string | null> {
+  async mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal, _number?: number): Promise<string | null> {
     const out = await this.gh(
       [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/compare/${/^[\w./-]+$/.test(base) ? base : encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'],
       { signal, timeoutMs: 60_000 }

@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { CACHE_TTL_MS, isPrKey, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './cache.ts'
+import { CACHE_TTL_MS, cacheRepo, isPrKey, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './cache.ts'
 
 test('a hit answers the stored value and when it was read', () => {
   let clock = 100
@@ -55,4 +55,26 @@ test('cache keys ignore the slug case; lists key by state, search and size', () 
   assert.equal(repoOfKey(listCacheKey('Octo/Demo', 'open', ' Fix ', 30)), 'octo/demo')
   assert.notEqual(listCacheKey('o/r', 'open', '', 30), listCacheKey('o/r', 'closed', '', 30))
   assert.equal(listCacheKey('o/r', 'open', ' Fix ', 30), listCacheKey('O/R', 'open', 'fix', 30))
+})
+
+test('cache keys always carry the host: GitHub, GitHub Enterprise and GitLab never share an entry', () => {
+  const github = cacheRepo({ host: 'github.com', owner: 'Team', repo: 'Demo' })
+  const gitlab = cacheRepo({ host: 'gitlab.com', owner: 'team', repo: 'demo' })
+  const ghe = cacheRepo({ host: 'git.corp.example', owner: 'team', repo: 'demo' })
+  const nested = cacheRepo({ host: 'gitlab.com', owner: 'platform/backend', repo: 'service' })
+  assert.equal(github, 'github.com/team/demo')
+  assert.equal(gitlab, 'gitlab.com/team/demo')
+  assert.equal(nested, 'gitlab.com/platform/backend/service')
+  assert.equal(new Set([github, gitlab, ghe]).size, 3)
+  assert.notEqual(prCacheKey(github, 7), prCacheKey(gitlab, 7))
+  assert.notEqual(listCacheKey(github, 'open', '', 60), listCacheKey(gitlab, 'open', '', 60))
+  // Dropping a repository drops only its own entries.
+  assert.equal(repoOfKey(prCacheKey(nested, 3)), nested)
+  assert.equal(repoOfKey(listCacheKey(gitlab, 'open', 'x', 10)), gitlab)
+  const cache = new TtlCache<string>()
+  cache.set(prCacheKey(github, 7), 'gh')
+  cache.set(prCacheKey(gitlab, 7), 'gl')
+  cache.deleteWhere((k) => repoOfKey(k) === github)
+  assert.equal(cache.get(prCacheKey(github, 7)), null)
+  assert.equal(cache.get(prCacheKey(gitlab, 7))?.value, 'gl')
 })

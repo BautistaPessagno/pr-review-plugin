@@ -31,14 +31,13 @@ import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { AddPrPop } from './addPrPop.ts'
 import { ChatView } from './chatView.ts'
-import { anchoredScrollTop, anchorTarget } from './collapseAnchor.ts'
 import { DefinitionView } from './definitionView.ts'
+import type { BatchSwitcher } from './batchSwitcher.ts'
 import { categoryLabel, categoryShort, diffStat, filterChoices } from './diffStats.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
-import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
-import { isSubmitKey } from './keys.ts'
+import { autosize, avatar, fileIcon, fullTime, h, icon, isSubmitKey, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
 import { renderMarkdown } from './markdown.ts'
-import { FrameThrottle, isAtBottom, pickActiveFile } from './scrollSpy.ts'
+import { anchoredScrollTop, anchorTarget, FrameThrottle, isAtBottom, pickActiveFile } from './scrollSpy.ts'
 import { afterPaint, cleanPrUiState, prUiKey, UI_STATE_DEBOUNCE_MS, uiStates, type PrUiState } from './uiState.ts'
 import {
   MERGE_LABELS,
@@ -49,6 +48,7 @@ import {
   defaultMergeMessage,
   flattenTree,
   groupFiles,
+  isGitLabPr,
   mergeBlockReason,
   prWebUrl,
   rangeLabel,
@@ -71,6 +71,8 @@ export interface PrViewOptions {
   onAddPrs?: (text: string) => Promise<boolean>
   /** On a PR opened from a hub: the group's size (the add popover says it; `+` sits by the crumb). */
   groupSize?: () => number
+  /** On a PR opened from a hub: `‹  2 / 8 · repo#412 ▾  ›` beside the crumb (owned by the hub). */
+  switcher?: BatchSwitcher
 }
 
 type Tab = 'overview' | 'diff'
@@ -360,6 +362,10 @@ export class PrView {
   /** Mounts into `parent`, then loads the PR, its diff, review state and chat. */
   async mount(parent: HTMLElement): Promise<void> {
     parent.replaceChildren(this.el)
+    // The header paints at once (crumb, switcher, a skeleton title): moving to another PR of a
+    // group never flashes an empty bar while the saved state loads.
+    this.compact = (parent.clientWidth || window.innerWidth) < COMPACT_BELOW
+    this.renderTop()
     const [stored, savedUi] = await Promise.all([load<Partial<ViewPrefs>>(PREFS_KEY, {}), uiStates().load(this.uiKey)])
     this.prefs = { ...this.prefs, ...(stored && typeof stored === 'object' ? stored : {}) }
     // This tab's own state wins over the shared defaults: the tab, the pane, the diff's layout.
@@ -1235,7 +1241,10 @@ export class PrView {
     const backLabel = this.backLabel()
     const addPop = this.addPop
     addPop?.setCompact(this.compact)
-    const restoreFocus = addPop?.keepFocus() ?? (() => undefined)
+    const switcher = o.switcher ?? null
+    switcher?.setCompact(this.compact)
+    const restoreAddFocus = addPop?.keepFocus() ?? (() => undefined)
+    const restoreSwitchFocus = switcher?.keepFocus() ?? (() => undefined)
     const inGroup = Boolean(o.groupSize)
     const url = pr?.url || prWebUrl(o.repo, o.number)
     const title = pr ? splitTitle(pr.title) : null
@@ -1268,6 +1277,7 @@ export class PrView {
         : o.onBack
           ? h('button', { class: 'icon-btn', title: t('pr.backToList'), 'aria-label': t('pr.back'), onClick: () => o.onBack?.() }, icon('back', 15))
           : null,
+      switcher ? switcher.el : null,
       inGroup && addPop ? addPop.el : null,
       pr ? stateIcon(pr) : this.loadingPr ? h('span', { class: 'spinner sm' }) : icon('pr', 16, 'muted'),
       h(
@@ -1285,12 +1295,13 @@ export class PrView {
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
       !inGroup && addPop ? addPop.el : null,
       copyBtn,
-      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : 'GitHub'),
+      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : isGitLabPr({ url }) ? 'GitLab' : 'GitHub'),
       o.onOpenInTab ? h('button', { class: 'icon-btn sm', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: () => o.onOpenInTab?.() }, icon('tab', 14)) : null,
       h('button', { class: 'icon-btn sm', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.refresh() }, icon('refresh', 14)),
       this.themeBtn
     )
-    restoreFocus()
+    restoreAddFocus()
+    restoreSwitchFocus()
   }
 
   private renderNav(): void {
@@ -1487,7 +1498,7 @@ export class PrView {
   }
 
   private reviewPop(pr: PrDetail): HTMLElement {
-    const own = Boolean(pr.viewer && pr.viewer.toLowerCase() === pr.author.toLowerCase())
+    const own = Boolean(pr.viewer && pr.viewer.toLowerCase() === pr.author.toLowerCase()) && !isGitLabPr(pr)
     const ta = h('textarea', { class: 'textarea', rows: 4, placeholder: t('review.bodyPlaceholder'), value: this.reviewBody }) as HTMLTextAreaElement
     autosize(ta, 260)
     ta.addEventListener('input', () => (this.reviewBody = ta.value))

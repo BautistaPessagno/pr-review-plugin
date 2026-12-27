@@ -30,11 +30,13 @@ import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
 import { modeRules, type Checkout } from './worker/modes.ts'
 import { ChatManager } from './worker/chat.ts'
-import { CACHE_TTL_MS, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './worker/cache.ts'
-import { checkLogTarget, checkRunReport, cleanLog, trimLog } from './worker/checks.ts'
+import { CACHE_TTL_MS, cacheRepo, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './worker/cache.ts'
+import { checkLogTarget, checkRunReport, cleanGitLabTrace, cleanLog, gitLabLogTarget, trimLog } from './worker/checks.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
 import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spawner } from './worker/exec.ts'
 import { GitHub, contentsPath } from './worker/github.ts'
+import { GitLab } from './worker/gitlab.ts'
+import { CodeHost } from './worker/gitlab.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
 import { writeBatchPointer, writePointer } from './worker/pointer.ts'
 import {
@@ -330,11 +332,28 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   /** Where a PR that comes from outside (a pasted or copied link) opens. */
   const linkPrefer = async (): Promise<'repo' | 'focused'> => ((await openLocation()) === 'repo' ? 'repo' : 'focused')
   const gh = async () => resolve('gh', await setting('ghPath'))
+  const glab = async () => resolve('glab', await setting('glabPath'))
   const git = async () => resolve('git', null)
   const resolveAgent = async (agent: AgentId) =>
     resolve(AGENTS[agent].bin, agent === 'claude' ? await setting('claudePath') : null)
 
-  const github = new GitHub({ run: deps.run, gh })
+  // Ask glab only for the configured host, never its token or a remote URL supplied by a repository.
+  let configuredHost: Promise<string> | undefined
+  const gitLabHost = () => configuredHost ??= glab()
+    .then((bin) => deps.run(bin, ['config', 'get', 'host', '--global'], { timeoutMs: 5_000 }))
+    .then(({ stdout }) => stdout.trim().toLowerCase())
+    .catch(() => '')
+  const isGitLab = async (host: string) => {
+    const mode = await setting('provider')
+    if (mode === 'github' || mode === 'gitlab') return mode === 'gitlab'
+    if (host === 'github.com') return false
+    return /(^|\.)gitlab\./i.test(host) || host === await gitLabHost()
+  }
+  const github = new CodeHost({
+    github: new GitHub({ run: deps.run, gh }),
+    gitlab: new GitLab({ run: deps.run, glab }),
+    isGitLab
+  })
   const repos = new Repos({ orca, run: deps.run, git })
   const catalogs = new Catalogs({ run: deps.run, resolve: resolveAgent, claudeFiles: () => readClaudeFiles(deps.claudeConfigDir ?? claudeConfigDir()) })
   // Pasted, dropped or picked files, sent in chunks before the message that names them.
@@ -361,7 +380,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   /** A PR with when it was read; `maxAge` 0 always asks GitHub. */
   const loadPrEntry = async (ref: RepoRef, number: number, maxAge = CACHE_TTL_MS, signal?: AbortSignal) => {
-    const key = prCacheKey(repoSlug(ref), number)
+    const key = prCacheKey(cacheRepo(ref), number)
     const hit = prCache.get(key, maxAge)
     if (hit) return hit
     const pr = await github.getPr(ref, number, signal)
@@ -373,7 +392,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   /** A PR's row in the Batch Hub: the full PR when it is cached anyway, else one light `gh` call.
    *  Keyed by the PR alone, so every group showing it shares the row. */
   const loadSummaryEntry = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal) => {
-    const key = prCacheKey(repoSlug(ref), number)
+    const key = prCacheKey(cacheRepo(ref), number)
     const full = prCache.get(key, maxAge)
     if (full) return full as { value: PrSummary; at: number }
     const hit = summaryCache.get(key, maxAge)
@@ -383,7 +402,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
 
   const loadDiffEntry = async (ref: RepoRef, number: number, maxAge = DIFF_TTL_MS, signal?: AbortSignal, commit?: string) => {
-    const base = prCacheKey(repoSlug(ref), number)
+    const base = prCacheKey(cacheRepo(ref), number)
     const key = commit ? `${base}@${commit.toLowerCase()}` : base
     const hit = diffCache.get(key, maxAge)
     if (hit) return hit
@@ -414,10 +433,10 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   /** The commit a diff's "before" side is at: the merge base (a PR), the parent (a commit). */
   const diffBases = new Map<string, Promise<string | null>>()
   const diffBase = (ref: RepoRef, pr: PrDetail, commit: string | undefined, signal?: AbortSignal): Promise<string | null> => {
-    const key = commit ? `${repoSlug(ref)}@${commit}^` : `${repoSlug(ref)}@${pr.baseRefName}...${pr.headRefOid}`
+    const key = commit ? `${cacheRepo(ref)}@${commit}^` : `${cacheRepo(ref)}@${pr.baseRefName}...${pr.headRefOid}`
     let hit = diffBases.get(key)
     if (!hit) {
-      hit = (commit ? github.parentOf(ref, commit, signal) : github.mergeBase(ref, pr.baseRefName, pr.headRefOid, signal)).catch(() => null)
+      hit = (commit ? github.parentOf(ref, commit, signal) : github.mergeBase(ref, pr.baseRefName, pr.headRefOid, signal, pr.number)).catch(() => null)
       diffBases.set(key, hit)
       void hit.then((sha) => {
         if (!sha) diffBases.delete(key)
@@ -428,7 +447,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   /** A changed image at a commit, as a data URL (or too large to send). */
   const imageAt = async (ref: RepoRef, path: string, sha: string, signal?: AbortSignal): Promise<ImagePayload> => {
-    const key = `blob:${repoSlug(ref)}@${sha}:${path}`
+    const key = `blob:${cacheRepo(ref)}@${sha}:${path}`
     const hit = media.cached(key)
     if (hit) return hit
     const blob = await github.blobAt(ref, path, sha, signal)
@@ -496,13 +515,13 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   /** After a change to a PR: its detail, its Batch Hub row and its repo's PR lists read GitHub
    *  again; `diff` too when the code may have moved (merge, draft, an agent turn with edits). */
   const invalidate = (ref: RepoRef, number: number, options: { diff?: boolean } = {}) => {
-    const slug = repoSlug(ref)
-    const key = prCacheKey(slug, number)
+    const repo = cacheRepo(ref)
+    const key = prCacheKey(repo, number)
     prCache.delete(key)
     summaryCache.delete(key)
     // A commit's diff never changes; the PR's own diff does after a push.
     if (options.diff) diffCache.delete(key)
-    listCache.deleteWhere((k) => repoOfKey(k) === slug.toLowerCase())
+    listCache.deleteWhere((k) => repoOfKey(k) === repo)
   }
   /** The PRs of each group whose chat ran, for dropping them after a turn with edits. */
   const batchChatPrs = new Map<string, BatchPr[]>()
@@ -524,7 +543,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
   /** A change known only by its repository (a reply or resolve sent without the PR number). */
   const invalidateRepo = (ref: RepoRef) => {
-    const repo = repoSlug(ref).toLowerCase()
+    const repo = cacheRepo(ref)
     const inRepo = (k: string) => repoOfKey(k) === repo
     prCache.deleteWhere(inRepo)
     summaryCache.deleteWhere(inRepo)
@@ -533,8 +552,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   /** Only the viewer's own comments can be edited or deleted here (GitHub would let an admin
    *  change anyone's). */
-  const ownCommentOrFail = async (ref: RepoRef, kind: CommentKind, id: number): Promise<void> => {
-    const [author, viewer] = await Promise.all([github.commentAuthor(ref, kind, id), github.viewer(ref)])
+  const ownCommentOrFail = async (ref: RepoRef, kind: CommentKind, id: number, number: number): Promise<void> => {
+    const [author, viewer] = await Promise.all([github.commentAuthor(ref, kind, id, number), github.viewer(ref)])
     if (!ownsComment(author, viewer)) fail('not_permitted', t('w.notYourComment'))
   }
   const notify = (title: string, body?: string) => {
@@ -717,7 +736,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   // ---------------------------------------------------------------- status bar: the branch's PR
 
-  const branchPrs = new BranchPrs({ run: deps.run, gh })
+  const branchPrs = new BranchPrs({ run: deps.run, gh, glab, isGitLab })
   const statusOn = deps.statusBar !== false && orca.host.has('statusBar.update')
   let statusSeq = 0
   let lastStatus = ''
@@ -886,26 +905,34 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       return { pr, prs: clip.all.map((f) => ({ repo: repoSlug(f.ref), number: f.number })) }
     }),
     orca.panels.handle('repo.context', async () => {
-      try {
-        await gh()
-      } catch (error) {
-        const ctx = await repos.context(async () => null)
-        return { ...ctx, ghError: (error as Error).message }
-      }
-      return repos.context(() => github.viewer({ host: 'github.com', owner: '', repo: '' }))
+      // The viewer comes from the focused repository's host (gh for GitHub, glab for GitLab), or
+      // from the default host the `provider` setting points at; a missing CLI is reported instead.
+      let cliError: string | null = null
+      const ctx = await repos.context(async (current) => {
+        const host = current?.host ?? ((await setting('provider')) === 'gitlab' ? (await gitLabHost()) || 'gitlab.com' : 'github.com')
+        try {
+          if (current || (await setting('provider')) === 'gitlab') await ((await isGitLab(host)) ? glab() : gh())
+          else await gh().catch(() => glab())
+        } catch (error) {
+          cliError = (error as Error).message
+          return null
+        }
+        return github.viewer(current ?? { host, owner: '', repo: '' })
+      })
+      return cliError ? { ...ctx, ghError: cliError } : ctx
     }),
 
     orca.panels.handle('repo.remember', async (input) => {
       const ref = refOf(input)
       await repos.remember(repoSlug(ref))
-      const ctx = await repos.context(async () => null)
+      const ctx = await repos.context()
       return { options: ctx.options }
     }),
 
     orca.panels.handle('pr.list', async (input, { signal }) => {
       const ref = refOf(input)
       const state = input.state === 'closed' || input.state === 'all' ? input.state : 'open'
-      const key = listCacheKey(repoSlug(ref), state, input.search, input.limit)
+      const key = listCacheKey(cacheRepo(ref), state, input.search, input.limit)
       const hit = input.force ? null : listCache.get(key)
       if (hit) return { prs: hit.value, cachedAt: hit.at }
       const prs = await github.listPrs(ref, state, { search: input.search, limit: input.limit, signal })
@@ -1096,6 +1123,29 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       const name = typeof input.name === 'string' ? input.name.slice(0, 200) : 'check'
       const url = typeof input.url === 'string' ? input.url.slice(0, 2000) : null
+      const host = await github.forRef(ref)
+      // GitLab: the failed jobs of this project's pipeline (or the one job), else its link.
+      if (host.kind === 'gitlab') {
+        const gl = gitLabLogTarget(url, ref)
+        let note = t('w.logGitLabExternal')
+        if (gl) {
+          try {
+            const jobs = await host.api.failedLog(ref, gl, signal)
+            const lines = jobs.flatMap((job) => {
+              const body = cleanGitLabTrace(job.text)
+              return jobs.length > 1 && job.name ? [`── ${job.name} ──`, ...body] : body
+            })
+            if (lines.some((l) => l.trim())) {
+              const log = trimLog(lines)
+              return { name, source: 'pipeline' as const, text: log.text, truncated: log.truncated, lines: log.total, url }
+            }
+            note = t('w.logGitLabEmpty')
+          } catch (error) {
+            note = `${(error as Error).message.split('\n')[0].slice(0, 300)} · ${t('w.logGitLabEmpty')}`
+          }
+        }
+        return { name, source: 'external' as const, text: '', truncated: false, lines: 0, url, note }
+      }
       let target = checkLogTarget(url)
       // A log of another repository is never read: the URL must be this PR's repository.
       const sameRepo = (o: string, r: string) => ref.host === 'github.com' && o.toLowerCase() === ref.owner.toLowerCase() && r.toLowerCase() === ref.repo.toLowerCase()
@@ -1103,7 +1153,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const notes: string[] = []
       if (target.kind === 'actions') {
         try {
-          const lines = cleanLog(await github.failedLog(ref, target.runId, target.jobId, signal))
+          const lines = cleanLog(await host.api.failedLog(ref, target.runId, target.jobId, signal))
           if (lines.some((l) => l.trim())) {
             const log = trimLog(lines)
             return { name, source: 'actions' as const, text: log.text, truncated: log.truncated, lines: log.total, url }
@@ -1117,7 +1167,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       }
       if (target.kind === 'check-run') {
         try {
-          const { run, annotations } = await github.checkRun(ref, target.checkRunId, signal)
+          const { run, annotations } = await host.api.checkRun(ref, target.checkRunId, signal)
           const report = checkRunReport(run as Parameters<typeof checkRunReport>[0], annotations)
           if (report.trim()) {
             const log = trimLog(report.split('\n'))
@@ -1135,8 +1185,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const number = numberOf(input)
       const { kind, id } = commentRefOf(input)
       const body = textOf(input.body, 'comment')
-      await ownCommentOrFail(ref, kind, id)
-      const saved = await github.editComment(ref, kind, id, body)
+      await ownCommentOrFail(ref, kind, id, number)
+      const saved = await github.editComment(ref, kind, id, body, number)
       invalidate(ref, number)
       return { ok: true as const, body: saved }
     }),
@@ -1145,8 +1195,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const ref = refOf(input)
       const number = numberOf(input)
       const { kind, id } = commentRefOf(input)
-      await ownCommentOrFail(ref, kind, id)
-      await github.deleteComment(ref, kind, id)
+      await ownCommentOrFail(ref, kind, id, number)
+      await github.deleteComment(ref, kind, id, number)
       invalidate(ref, number)
       return { ok: true as const }
     }),

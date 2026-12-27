@@ -103,6 +103,7 @@ declare module 'node:path' {
     resolve(...parts: string[]): string
     dirname(p: string): string
     basename(p: string): string
+    extname(p: string): string
     isAbsolute(p: string): boolean
     relative(from: string, to: string): string
     delimiter: string
@@ -113,6 +114,7 @@ declare module 'node:path' {
 
 declare module 'node:crypto' {
   export function randomUUID(): string
+  export function createHash(algorithm: string): { update(data: string): { digest(encoding: 'hex'): string } }
 }
 
 declare module 'node:events' {

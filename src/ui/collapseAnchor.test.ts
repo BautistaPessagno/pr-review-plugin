@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { anchoredScrollTop, anchorTarget } from './collapseAnchor.ts'
+import { anchoredScrollTop, anchorTarget } from './scrollSpy.ts'
 
 /** A file list like the Diff tab's: cards stacked from `PAD` (the list's top spacer), each
  *  `height` tall with a `GAP` under it, in a scroller whose top edge sits at `SCROLLER_TOP` on

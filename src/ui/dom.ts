@@ -1,7 +1,6 @@
 // Tiny DOM helpers for the panel and editor frames (no framework, no network).
 import { dateLocale } from '../shared/i18n.ts'
 import { fileIconSvg, fileKind } from './fileIcons.ts'
-import { isSubmitKey, submitKeyLabel } from './keys.ts'
 
 export type Child = Node | string | number | null | undefined | false | Child[]
 type Handler = (event: any) => void
@@ -60,6 +59,23 @@ export function replace(el: Element, ...children: Child[]): void {
 /** Appends children, skipping null/false like `h` does. */
 export function append(el: Element, ...children: Child[]): void {
   for (const c of children) appendOne(el, c)
+}
+
+// ⌘↵ (macOS) / Ctrl+↵ (Windows, Linux) sends a form: the review, a comment, a reply, a merge.
+// Pure (tests); submitHint draws the hint and submitOnModEnter wires the key.
+
+export function isMacPlatform(platform: string = typeof navigator !== 'undefined' ? navigator.platform || navigator.userAgent : ''): boolean {
+  return /Mac|iPhone|iPad/.test(platform)
+}
+
+/** The hint shown on a submit button. */
+export function submitKeyLabel(mac: boolean = isMacPlatform()): string {
+  return mac ? '⌘↵' : 'Ctrl↵'
+}
+
+/** ⌘↵ or Ctrl+↵ (either works everywhere), not while an IME is composing, not with Alt or Shift. */
+export function isSubmitKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey?: boolean; shiftKey?: boolean; isComposing?: boolean }): boolean {
+  return e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing
 }
 
 const ICONS: Record<string, string> = {

@@ -83,6 +83,13 @@ export class TtlCache<V> {
   }
 }
 
+/** A repository as the caches name it: always with its host, so a github.com repo, a GitHub
+ *  Enterprise one and a GitLab project (nested groups too) never share an entry, even when their
+ *  paths match. Hosts and GitHub paths are case-insensitive. */
+export function cacheRepo(ref: { host: string; owner: string; repo: string }): string {
+  return `${ref.host}/${ref.owner}/${ref.repo}`.toLowerCase()
+}
+
 /** A PR's cache key: GitHub slugs are case-insensitive, so `Octo/Demo#7` and `octo/demo#7` share. */
 export function prCacheKey(slug: string, number: number): string {
   return `${slug.toLowerCase()}#${number}`

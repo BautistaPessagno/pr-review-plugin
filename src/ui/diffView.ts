@@ -17,8 +17,7 @@ import type {
 import { parsePatch, type DiffHunk, type DiffLine } from '../shared/diff.ts'
 import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { wordAt } from '../shared/symbols.ts'
-import { autosize, h, icon, submitHint, submitKbd } from './dom.ts'
-import { isSubmitKey } from './keys.ts'
+import { autosize, h, icon, isSubmitKey, submitHint, submitKbd } from './dom.ts'
 import { languageFor, renderTokens, tokenizeLines, type Token } from './highlight.ts'
 import { imageCompare, type ImagePane, type ImageSide } from './images.ts'
 import {

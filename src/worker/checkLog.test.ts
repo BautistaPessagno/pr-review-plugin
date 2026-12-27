@@ -1,7 +1,7 @@
 // Failed CI check logs: where they come from (the details URL), and how a long log is cleaned
 // and cut to what explains the failure.
 import { assert, test } from 'orca/testing'
-import { checkLogTarget, checkRunReport, cleanLog, ERROR_LINE_RE, LOG_MAX_LINES, stripAnsi, trimLog } from './checks.ts'
+import { checkLogTarget, checkRunReport, cleanGitLabTrace, cleanLog, ERROR_LINE_RE, gitLabLogTarget, LOG_MAX_LINES, stripAnsi, trimLog } from './checks.ts'
 
 test('a details URL says where the log is: an Actions job or run, a check run, or elsewhere', () => {
   assert.deepEqual(checkLogTarget('https://github.com/octo/demo/actions/runs/123/job/456'), { kind: 'actions', owner: 'octo', repo: 'demo', runId: 123, jobId: 456 })
@@ -84,4 +84,22 @@ test('a check run report reads as title, summary, text and annotations', () => {
   )
   assert.equal(report, ['# 2 problems', 'ESLint', 'details', '## Annotations (2)\n- [failure] src/a.ts:3 no-unused-vars: x is unused\n- [warning] src/b.ts prefer const'].join('\n\n'))
   assert.equal(checkRunReport({ output: null }, null), '')
+})
+
+test('GitLab: only a pipeline or job of this very project has a log to read', () => {
+  const ref = { host: 'gitlab.com', owner: 'platform/backend', repo: 'service' }
+  assert.deepEqual(gitLabLogTarget('https://gitlab.com/platform/backend/service/-/pipelines/123', ref), { kind: 'pipeline', id: 123 })
+  assert.deepEqual(gitLabLogTarget('https://gitlab.com/platform/backend/service/-/jobs/45/raw', ref), { kind: 'job', id: 45 })
+  assert.deepEqual(gitLabLogTarget('https://GitLab.com/Platform/Backend/Service/-/pipelines/9?tab=failures', ref), { kind: 'pipeline', id: 9 })
+  assert.equal(gitLabLogTarget('https://gitlab.com/other/project/-/pipelines/123', ref), null, 'another project')
+  assert.equal(gitLabLogTarget('https://evil.example/platform/backend/service/-/pipelines/123', ref), null, 'another host')
+  assert.equal(gitLabLogTarget('https://gitlab.com/platform/backend/service/-/merge_requests/3', ref), null)
+  assert.equal(gitLabLogTarget('javascript:alert(1)', ref), null)
+  assert.equal(gitLabLogTarget(null, ref), null)
+})
+
+test('GitLab job traces lose their section markers and colours', () => {
+  const raw = '\x1b[0Ksection_start:1700000000:step_script\r\x1b[0K\x1b[32;1m$ npm test\x1b[0;m\nFAIL src/a.test.ts\r\n\x1b[0Ksection_end:1700000001:step_script\r\x1b[0K\n\n'
+  assert.deepEqual(cleanGitLabTrace(raw), ['$ npm test', 'FAIL src/a.test.ts'])
+  assert.deepEqual(cleanGitLabTrace('section_start:1:prepare[collapsed=true]\rPreparing\n'), ['Preparing'])
 })
