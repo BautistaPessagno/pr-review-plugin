@@ -1252,6 +1252,39 @@ button.repo-chip.on { background: var(--rc); color: var(--bg); border-color: tra
 .add-pr-field .input { width: 100%; }
 .add-pr-found { display: block; margin: 6px 2px 0; min-height: 16px; }
 .add-pr-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+/* The Batch PR Switcher: ‹  2 / 8 · repo#412 ▾  › beside "← All PRs (N)" */
+.batch-switch { display: inline-flex; align-items: center; gap: 1px; padding: 1px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); flex: none; min-width: 0; }
+.batch-switch:hover { border-color: color-mix(in srgb, var(--muted-fg) 55%, var(--line)); }
+.batch-switch .bsw-step { width: 22px; height: 22px; color: var(--muted-fg); }
+.batch-switch .bsw-step:hover:not(:disabled) { color: var(--fg); background: var(--surface-2); }
+.batch-switch .bsw-step:disabled { opacity: .3; }
+.bsw-anchor { min-width: 0; }
+.bsw-main { gap: 5px; height: 22px; padding: 0 6px; border: 0; font-weight: 520; color: var(--fg); max-width: 280px; min-width: 0; }
+.bsw-main:hover, .bsw-main.on { background: var(--surface-2); }
+.bsw-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bsw-ref { max-width: 170px; color: var(--muted-fg); }
+.bsw-main:hover .bsw-ref, .bsw-main.on .bsw-ref { color: var(--fg); }
+.bsw-caret { color: var(--muted-fg); flex: none; transition: transform .12s ease; }
+.bsw-main.on .bsw-caret { transform: rotate(180deg); }
+.bsw-pop { left: -24px; right: auto; width: min(480px, calc(100vw - 24px)); padding: 6px; }
+.bsw-field { width: 100%; margin-bottom: 6px; }
+.bsw-field .input { width: 100%; }
+.bsw-list { max-height: min(360px, 60vh); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 1px; outline: none; border-radius: 6px; }
+.bsw-row { display: grid; grid-template-columns: 16px auto auto minmax(0, 1fr) auto 14px; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--pop-fg); }
+.bsw-row.active { background: color-mix(in srgb, var(--pop-fg) 8%, transparent); }
+.bsw-row .state-icon { display: inline-flex; }
+.bsw-row .repo-chip { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bsw-num { color: var(--muted-fg); font-size: 11.5px; }
+.bsw-row.current .bsw-num { color: var(--fg); }
+.bsw-row.current .bsw-title { font-weight: 600; }
+.bsw-row.error .bsw-title { color: var(--red); }
+.bsw-title { min-width: 0; }
+.bsw-sk { display: block; width: min(220px, 80%); height: 10px; }
+.bsw-signals { display: inline-flex; align-items: center; gap: 5px; }
+.bsw-sig { display: inline-flex; }
+.bsw-check { display: inline-flex; color: var(--blue); }
+.bsw-wait { margin: 0 auto; }
+.bsw-empty { padding: 10px 8px; }
 `
 
 export function injectStyles(): void {

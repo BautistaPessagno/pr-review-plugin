@@ -14,6 +14,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 
 - **Multi-PR Batch Hub & Cross-Repo Agent Chat:** paste a Slack message with PR links from several repositories and review them all in one tab. One agent sees every PR: it catches contract mismatches between them and suggests a merge order.
 - **`+ Add PR` from any PR:** on a PR you opened on its own, add more PRs and the same tab turns into a Batch Hub. Inside a hub, add PRs to the group without going back to the list.
+- **Batch PR Switcher:** inside a hub, `‹  2 / 8 · repo#412 ▾  ›` in the PR header moves to the previous or next PR, or opens a searchable list of the whole group to jump straight to any of them.
 - **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
@@ -44,6 +45,8 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 - **Open all tabs (N)** opens every PR on screen in its own tab, so the filters choose which ones. At most 10 tabs open at once.
 
 **Drill into any PR without leaving the hub.** Click a row and the full PR view opens in the same tab: overview, diff, comments, merge and its own agent chat. **← All PRs (N)** takes you back to the group. The small **+** next to it adds more PRs to the group right there; the count updates and you stay on the PR.
+
+**Move through the group from the PR itself.** Next to **← All PRs (N)**, the Batch PR Switcher shows `‹  2 / 8 · repo#412 ▾  ›`. **‹** and **›** open the previous and next PR of the group in place (they stop at the first and last). The centre button opens a compact list of every PR in the group: repo badge, `#number`, title, state, checks and review, with **✓** on the one you are reading. From 7 PRs up it has a search field (`#412`, the repo, the title or the author). Click a row, or use `↑` / `↓` and `Enter`, to jump straight to that PR; `Esc` or a click outside closes the list. Pointing at an arrow or a row asks for that PR ahead, so the jump opens from the cache, and the tab remembers which PR was open.
 
 **Start a hub from the PR you are on.** A PR opened on its own has **+ Add PR** in its header, next to **Copy link** and **GitHub**. It opens a small popover: paste one PR link, several, `owner/repo#123`, or a whole message, then press `Enter`, `Cmd+Enter` or **Add**. **Paste from clipboard** reads the PR links on the clipboard and adds them in one click. The tab's `.pr-review.json` becomes a group (`"kind": "batch"`) in place: the PR you were on comes first, then the new ones, without repeats. The Batch Hub opens in the same tab, with every PR and the group's agent chat. No new window, and your PR is the first row. If the file is read-only, the group opens in a new Batch Hub tab instead.
 

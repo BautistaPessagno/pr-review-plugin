@@ -8,11 +8,13 @@ import { batchPrSlug, cleanBatchPrs, extractPrRefs, MAX_BATCH_PRS, type BatchPoi
 import { addToGroup } from '../shared/promote.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { batchCounts, batchRepos, filterBatch, itemKey, type BatchFilter } from './batchModel.ts'
+import { BatchSwitcher } from './batchSwitcher.ts'
 import { ChatView, type ChatFile, type QuickPrompt } from './chatView.ts'
 import { avatar, h, icon, relTime, replace } from './dom.ts'
 import { pasteAsOneLine } from './openBar.ts'
 import { diffStat } from './diffStats.ts'
 import { checksBadge, PrView, stateBadge, stateIcon, statusBadges } from './prView.ts'
+import { repoChip } from './repoChip.ts'
 import { prWebUrl } from './review.ts'
 import { afterPaint, batchUiKey, cleanBatchUiState, uiStates, type BatchUiState } from './uiState.ts'
 
@@ -35,22 +37,6 @@ export function batchQuickPrompts(): QuickPrompt[] {
     { label: t('batch.quickConsistency'), prompt: t('batch.quickConsistencyPrompt') },
     { label: t('batch.quickOrder'), prompt: t('batch.quickOrderPrompt') }
   ]
-}
-
-/** A stable hue per repo, so its badge looks the same in every row. */
-function repoHue(slug: string): number {
-  let hash = 0
-  for (let i = 0; i < slug.length; i++) hash = (hash * 31 + slug.charCodeAt(i)) | 0
-  return Math.abs(hash) % 360
-}
-
-function repoChip(slug: string, onClick?: (e: Event) => void, on = false): HTMLElement {
-  const short = slug.split('/').pop() ?? slug
-  return h(
-    onClick ? 'button' : 'span',
-    { class: `repo-chip${on ? ' on' : ''}`, style: `--rh:${repoHue(slug.toLowerCase())}`, title: slug, ...(onClick ? { onClick } : {}) },
-    short
-  )
 }
 
 function wire(p: BatchPr): PrRefWire {
@@ -92,6 +78,10 @@ export class BatchView {
   private chatPane: HTMLElement
   private prHost: HTMLElement
   private prView: PrView | null = null
+  /** `‹  2 / 8 · repo#412 ▾  ›` in the header of the PR open in place; one for every PR it opens. */
+  private readonly switcher: BatchSwitcher
+  /** PRs already asked of the worker ahead of a jump (its cache keeps them five minutes). */
+  private readonly warmed = new Map<string, number>()
   private themeBtn = themeButton()
   private chat: ChatView
   private resizeObs: ResizeObserver | null = null
@@ -150,6 +140,13 @@ export class BatchView {
       onAgentEdited: () => void this.refreshAll()
     })
     this.chatPane.append(this.chat.el)
+    this.switcher = new BatchSwitcher({
+      prs: () => this.prs,
+      items: () => this.items,
+      current: () => this.prViewPr,
+      go: (p) => this.openInPlace(p),
+      warm: (p) => this.warm(p)
+    })
     this.wireResizer()
     document.addEventListener('keydown', this.onDocKey)
     this.subs.push(
@@ -157,6 +154,7 @@ export class BatchView {
         if (p.id !== this.id) return
         this.items.set(itemKey(p.item.repo, p.item.number), p.item)
         this.queuePaint()
+        if (this.prView) this.switcher.refresh()
       })
     )
   }
@@ -226,6 +224,7 @@ export class BatchView {
     this.saveUi()
     void uiStates().flush(this.uiKey)
     this.disposed = true
+    this.switcher.dispose()
     this.prView?.dispose()
     this.prView = null
     this.chat.dispose()
@@ -264,6 +263,7 @@ export class BatchView {
     if (quiet) {
       // Only the rows change: the list keeps its scroll and the inputs their focus.
       if (!this.prView) this.queuePaint()
+      else this.switcher.refresh()
       return cachedAt
     }
     const top = this.main.scrollTop
@@ -308,8 +308,10 @@ export class BatchView {
     this.prs = out.prs
     this.addText = ''
     // Inside a PR the hub stays hidden: only "← All PRs (N)" changes.
-    if (this.prView) this.prView.updateHeader()
-    else this.renderAll()
+    if (this.prView) {
+      this.switcher.refresh()
+      this.prView.updateHeader()
+    } else this.renderAll()
     toast(tn(out.added.length, 'batch.addedOne', 'batch.added'), 'success', undefined, 1800)
     await this.persist()
     // The rows load on their own: the add popover closes right away.
@@ -391,15 +393,30 @@ export class BatchView {
       backLabel: () => t('batch.back', { n: this.prs.length }),
       onOpenInTab: () => void this.openTab(p),
       onAddPrs: (text) => this.addFromText(text),
-      groupSize: () => this.prs.length
+      groupSize: () => this.prs.length,
+      switcher: this.switcher
     })
+    this.switcher.refresh()
     this.hub.hidden = true
     this.prHost.hidden = false
     void this.prView.mount(this.prHost)
     this.saveUi()
   }
 
+  /** Asks the worker for a PR ahead of a jump (hovering `‹` / `›` or a switcher row), so the view
+   *  opens from its cache. Once per PR every two minutes; failures stay quiet (the view says them). */
+  private warm(p: BatchPr): void {
+    const key = itemKey(batchPrSlug(p), p.number)
+    const open = this.prViewPr
+    if (open && itemKey(batchPrSlug(open), open.number) === key) return
+    const at = this.warmed.get(key)
+    if (at !== undefined && Date.now() - at < QUIET_REFRESH_AFTER_MS) return
+    this.warmed.set(key, Date.now())
+    request('pr.get', { repo: batchPrSlug(p), number: p.number }, { timeoutMs: 90_000 }).catch(() => this.warmed.delete(key))
+  }
+
   private backToHub(): void {
+    this.switcher.close()
     this.prView?.dispose()
     this.prView = null
     this.prViewPr = null
@@ -492,6 +509,7 @@ export class BatchView {
   // ------------------------------------------------------------------ render
 
   private renderAll(): void {
+    this.switcher.refresh()
     this.layout()
     this.renderTop()
     this.renderNav()

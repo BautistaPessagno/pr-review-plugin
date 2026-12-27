@@ -77,3 +77,57 @@ export function filterBatch(
     )
   })
 }
+
+// ------------------------------------------------------------------ the Batch PR Switcher
+
+export interface BatchPosition {
+  /** Where the PR sits in the group, or -1 when it is not (any more) in it. */
+  index: number
+  total: number
+  prev: BatchPr | null
+  next: BatchPr | null
+}
+
+function samePr(a: BatchPr, b: BatchPr): boolean {
+  return itemKey(batchPrSlug(a), a.number) === itemKey(batchPrSlug(b), b.number)
+}
+
+/** The PR's place in the group and its neighbours. `‹` / `›` stop at the ends (no wrapping): the
+ *  first PR has no previous one, the last no next one. */
+export function batchPosition(prs: readonly BatchPr[], current: BatchPr | null): BatchPosition {
+  const index = current ? prs.findIndex((p) => samePr(p, current)) : -1
+  return {
+    index,
+    total: prs.length,
+    prev: index > 0 ? prs[index - 1] : null,
+    next: index >= 0 && index < prs.length - 1 ? prs[index + 1] : null
+  }
+}
+
+/** The PR `delta` steps away (−1 previous, +1 next), or null past either end. */
+export function stepBatch(prs: readonly BatchPr[], current: BatchPr | null, delta: number): BatchPr | null {
+  const { index } = batchPosition(prs, current)
+  if (index < 0) return null
+  return prs[index + Math.trunc(delta)] ?? null
+}
+
+/** The switcher's search: `#412`, a number, the repo, `repo#412`, the title or the author. */
+export function switcherMatches(prs: readonly BatchPr[], items: ReadonlyMap<string, BatchItem>, query: string): BatchPr[] {
+  return filterBatch([...prs], items, { filter: 'all', repo: null, search: query })
+}
+
+export type SwitcherKey = { kind: 'move'; active: number } | { kind: 'pick'; active: number } | { kind: 'close' } | null
+
+/** What a key does in the open switcher list: ↑ / ↓ move (wrapping, like a menu), Home / End jump,
+ *  Enter picks the active row, Esc closes. */
+export function switcherKey(key: string, active: number, count: number): SwitcherKey {
+  if (key === 'Escape') return { kind: 'close' }
+  if (count <= 0) return null
+  const at = active >= 0 && active < count ? active : -1
+  if (key === 'ArrowDown') return { kind: 'move', active: at < 0 ? 0 : (at + 1) % count }
+  if (key === 'ArrowUp') return { kind: 'move', active: at < 0 ? count - 1 : (at - 1 + count) % count }
+  if (key === 'Home') return { kind: 'move', active: 0 }
+  if (key === 'End') return { kind: 'move', active: count - 1 }
+  if (key === 'Enter') return at < 0 ? null : { kind: 'pick', active: at }
+  return null
+}
