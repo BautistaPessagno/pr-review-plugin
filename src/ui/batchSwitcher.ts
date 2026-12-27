@@ -10,7 +10,6 @@ import { batchPrSlug } from '../shared/keys.ts'
 import { batchPosition, itemKey, stepBatch, switcherKey, switcherMatches } from './batchModel.ts'
 import { h, icon, replace } from './dom.ts'
 import { stateIcon } from './prView.ts'
-import { repoChip } from './repoChip.ts'
 
 export interface BatchSwitcherOptions {
   prs: () => readonly BatchPr[]
@@ -21,6 +20,24 @@ export interface BatchSwitcherOptions {
   go: (p: BatchPr) => void
   /** Hovering or focusing a way to a PR: the hub asks the worker for it ahead, so the jump is instant. */
   warm?: (p: BatchPr) => void
+}
+
+// ------------------------------------------------------------------ the repo badge
+// The repo name on a stable hue, the same in the Batch Hub rows, its repo filter and here.
+/** A stable hue per repo, so its badge looks the same everywhere. */
+export function repoHue(slug: string): number {
+  let hash = 0
+  for (let i = 0; i < slug.length; i++) hash = (hash * 31 + slug.charCodeAt(i)) | 0
+  return Math.abs(hash) % 360
+}
+
+export function repoChip(slug: string, onClick?: (e: Event) => void, on = false): HTMLElement {
+  const short = slug.split('/').pop() ?? slug
+  return h(
+    onClick ? 'button' : 'span',
+    { class: `repo-chip${on ? ' on' : ''}`, style: `--rh:${repoHue(slug.toLowerCase())}`, title: slug, ...(onClick ? { onClick } : {}) },
+    short
+  )
 }
 
 /** The list grows a search field from this many PRs. */

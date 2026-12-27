@@ -50,8 +50,9 @@ export interface CheckItem {
 /** What `pr.checkLog` answers: the log (or report) of one failed check. */
 export interface CheckLog {
   name: string
-  /** GitHub Actions (`gh run view --log-failed`), a check run's report, or an external service. */
-  source: 'actions' | 'check-run' | 'external'
+  /** GitHub Actions (`gh run view --log-failed`), a check run's report, a GitLab pipeline's
+   *  failed jobs, or an external service. */
+  source: 'actions' | 'check-run' | 'pipeline' | 'external'
   /** Clean text without colors; '' when there is none to show. */
   text: string
   truncated: boolean

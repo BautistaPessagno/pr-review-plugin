@@ -22,7 +22,7 @@ export function logFileName(name: string): string {
 export function checkLogAttachment(check: Pick<CheckItem, 'name' | 'workflow'>, log: CheckLog): ChatAttachment {
   const head = [
     `CI check: ${check.workflow ? `${check.workflow} / ` : ''}${check.name}`,
-    `Source: ${log.source === 'actions' ? 'GitHub Actions (gh run view --log-failed)' : log.source === 'check-run' ? 'check run report' : 'external service'}`,
+    `Source: ${log.source === 'actions' ? 'GitHub Actions (gh run view --log-failed)' : log.source === 'check-run' ? 'check run report' : log.source === 'pipeline' ? 'GitLab CI (failed job logs)' : 'external service'}`,
     log.url ? `Details: ${log.url}` : '',
     log.truncated ? `Trimmed: the parts that explain the failure, of ${log.lines} lines.` : '',
     log.note ? `Note: ${log.note}` : ''
@@ -38,7 +38,7 @@ export function askWhyPrompt(name: string): string {
 
 /** `GitHub Actions · last 250 of 1,234 lines` under the viewer's title. */
 export function logSourceLabel(log: CheckLog): string {
-  const from = log.source === 'actions' ? t('checks.fromActions') : log.source === 'check-run' ? t('checks.fromCheckRun') : t('checks.fromExternal')
+  const from = log.source === 'actions' ? t('checks.fromActions') : log.source === 'check-run' ? t('checks.fromCheckRun') : log.source === 'pipeline' ? t('checks.fromPipeline') : t('checks.fromExternal')
   if (!log.text) return from
   return log.truncated ? `${from} · ${t('checks.trimmed', { n: log.lines.toLocaleString() })}` : `${from} · ${t('checks.lines', { n: log.lines.toLocaleString() })}`
 }

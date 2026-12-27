@@ -23,6 +23,7 @@ import { t } from '../shared/i18n.ts'
 import { DEFAULT_HOST, repoSlug, type RepoRef } from '../shared/keys.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type RunOptions, type Runner } from './exec.ts'
+import type { PullRequestProvider } from './gitlab.ts'
 
 export const LIST_FIELDS = [
   'number',
@@ -277,7 +278,7 @@ export interface GitHubDeps {
   gh: () => Promise<string>
 }
 
-export class GitHub {
+export class GitHub implements PullRequestProvider {
   private viewers = new Map<string, string | null>()
 
   private readonly deps: GitHubDeps

@@ -206,18 +206,19 @@ export class Repos {
     return options
   }
 
-  async context(): Promise<RepoContext> {
+  /** The repo picker's state. `viewer` names the signed-in user for the focused repository's
+   *  host (null: no focused repository), through that host's CLI: `gh` for GitHub, `glab` for
+   *  GitLab. It runs beside the picker's own reads; a failure leaves the viewer unknown. */
+  async context(viewer: (current: RepoRef | null) => Promise<string | null> = async () => null): Promise<RepoContext> {
     const rows = await this.listWorkspaces()
-    const [focusedRow, projectOptions, recent] = await Promise.all([
-      this.focused(rows),
+    const focusedRow = await this.focused(rows)
+    const currentRef = focusedRow && isLocal(focusedRow) ? await this.remoteOf(focusedRow.path) : null
+    const [projectOptions, recent, login] = await Promise.all([
       this.projectOptions(rows),
-      this.recent()
+      this.recent(),
+      viewer(currentRef).catch(() => null)
     ])
-    let current: RepoOption | null = null
-    if (focusedRow && isLocal(focusedRow)) {
-      const ref = await this.remoteOf(focusedRow.path)
-      if (ref) current = { slug: repoSlug(ref), label: focusedRow.name, source: 'workspace' }
-    }
+    const current: RepoOption | null = focusedRow && currentRef ? { slug: repoSlug(currentRef), label: focusedRow.name, source: 'workspace' } : null
     const options: RepoOption[] = []
     const seen = new Set<string>()
     const add = (option: RepoOption) => {
@@ -233,7 +234,7 @@ export class Repos {
       current,
       workspace: focusedRow ? workspaceInfo(focusedRow) : null,
       options,
-      viewer: null
+      viewer: login
     }
   }
 

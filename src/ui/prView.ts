@@ -31,15 +31,13 @@ import { pendingKey, viewedKey } from '../shared/keys.ts'
 import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { AddPrPop } from './addPrPop.ts'
 import { ChatView } from './chatView.ts'
-import { anchoredScrollTop, anchorTarget } from './collapseAnchor.ts'
 import { DefinitionView } from './definitionView.ts'
 import type { BatchSwitcher } from './batchSwitcher.ts'
 import { categoryLabel, categoryShort, diffStat, filterChoices } from './diffStats.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
-import { autosize, avatar, fileIcon, fullTime, h, icon, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
-import { isSubmitKey } from './keys.ts'
+import { autosize, avatar, fileIcon, fullTime, h, icon, isSubmitKey, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
 import { renderMarkdown } from './markdown.ts'
-import { FrameThrottle, isAtBottom, pickActiveFile } from './scrollSpy.ts'
+import { anchoredScrollTop, anchorTarget, FrameThrottle, isAtBottom, pickActiveFile } from './scrollSpy.ts'
 import { afterPaint, cleanPrUiState, prUiKey, UI_STATE_DEBOUNCE_MS, uiStates, type PrUiState } from './uiState.ts'
 import {
   MERGE_LABELS,
@@ -1297,7 +1295,7 @@ export class PrView {
       h('span', { class: 'top-ref mono', title: o.repo }, `${o.repo.split('/').slice(-2).join('/')}#${o.number}`),
       !inGroup && addPop ? addPop.el : null,
       copyBtn,
-      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : t('common.openOnGitHub')),
+      h('button', { class: 'btn btn-xs btn-ghost', title: t('common.openOnGitHub'), onClick: () => void openExternal(url) }, icon('external', 12), this.compact ? null : isGitLabPr({ url }) ? 'GitLab' : 'GitHub'),
       o.onOpenInTab ? h('button', { class: 'icon-btn sm', title: t('common.openInTab'), 'aria-label': t('common.openInTab'), onClick: () => o.onOpenInTab?.() }, icon('tab', 14)) : null,
       h('button', { class: 'icon-btn sm', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.refresh() }, icon('refresh', 14)),
       this.themeBtn

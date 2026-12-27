@@ -110,6 +110,39 @@ export function checkLogTarget(url: string | null | undefined): CheckLogTarget {
   return { kind: 'external', url: url && /^https?:\/\//.test(url) ? url : null }
 }
 
+/** A GitLab pipeline or job of this very project (`https://host/group/project/-/pipelines/12`,
+ *  `…/-/jobs/34`), or null for anything else (another project, another host, another page). */
+export function gitLabLogTarget(url: string | null | undefined, ref: { host: string; owner: string; repo: string }): { kind: 'pipeline' | 'job'; id: number } | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url ?? '')
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+  if (parsed.host.toLowerCase() !== ref.host.toLowerCase()) return null
+  const m = /^\/(.+?)\/-\/(pipelines|jobs)\/(\d{1,20})(?:\/.*)?$/.exec(parsed.pathname)
+  if (!m) return null
+  let project: string
+  try {
+    project = decodeURIComponent(m[1])
+  } catch {
+    return null
+  }
+  if (project.toLowerCase() !== `${ref.owner}/${ref.repo}`.toLowerCase()) return null
+  const id = ID(m[3])
+  return id ? { kind: m[2] === 'jobs' ? 'job' : 'pipeline', id } : null
+}
+
+/** A GitLab job log as text: without its collapsible-section markers (`section_start:…`) or
+ *  colours, and without trailing blank lines. */
+export function cleanGitLabTrace(raw: string): string[] {
+  const text = stripAnsi(raw.replace(/section_(?:start|end):\d+:[A-Za-z0-9_.-]+(?:\[[^\]\r\n]*\])?\r?/g, ''))
+  const out = text.replace(/\r\n?/g, '\n').split('\n').map((line) => line.trimEnd())
+  while (out.length > 0 && !out[out.length - 1].trim()) out.pop()
+  return out
+}
+
 /** Terminal colors and cursor codes (`\x1b[31m`, `\x1b[0K`…) out of a CI log. */
 export function stripAnsi(text: string): string {
   // eslint-disable-next-line no-control-regex

@@ -1,6 +1,6 @@
 // ⌘↵ / Ctrl+↵ sends every form; the hint matches the platform.
 import { assert, test } from 'orca/testing'
-import { isMacPlatform, isSubmitKey, submitKeyLabel } from './keys.ts'
+import { isMacPlatform, isSubmitKey, submitKeyLabel } from './dom.ts'
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean }>) => ({
   key: 'Enter',
