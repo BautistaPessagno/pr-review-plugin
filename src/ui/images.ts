@@ -2,11 +2,13 @@
 // worker fetches each one (`media.fetchImage`, `pr.imageDiff`) and answers a `data:` URL that
 // only ever goes into an `<img src>` (an SVG stays an image: no scripts, never inline markup).
 // Markdown placeholders load when they scroll near the viewport, three at a time; a click opens
-// the lightbox (Esc or a click outside closes it).
+// the lightbox on every picture of the view, to step through with ‹ / › or ← / → (Esc or a click
+// outside closes it).
 import type { ImagePayload } from '../protocol.ts'
 import { dateLocale, t } from '../shared/i18n.ts'
 import { openExternal, request } from './bridge.ts'
-import { h, icon } from './dom.ts'
+import { h, icon, replace } from './dom.ts'
+import { applyAction, clampIndex, counterText, galleryKeyAction, neighbours } from './gallery.ts'
 
 const CONCURRENCY = 3
 const RETRY_AFTER_MS = 30_000
@@ -129,7 +131,7 @@ function paint(el: HTMLElement, url: string, result: ImagePayload | Error): void
     // Inside a link the picture still opens large; the lightbox offers the original.
     e.preventDefault()
     e.stopPropagation()
-    openLightbox({ src, alt, url })
+    openGalleryAt(el, { key: url, alt, url, src, ...(alt ? { caption: alt } : {}) })
   })
   el.classList.add('ready')
   el.replaceChildren(img)
@@ -184,6 +186,54 @@ export function watchImages(root: HTMLElement): void {
 
 // ------------------------------------------------------------------------------- lightbox
 
+/** One picture of the lightbox: its data URL when it already loaded, else how to load it. */
+export interface GalleryItem {
+  /** The frame cache key (the image URL, or commit + side + path for an image diff). */
+  key: string
+  alt: string
+  caption?: string
+  /** The original, for "Open in browser". */
+  url?: string | null
+  /** Instead of a URL: e.g. open the file on GitHub (image diffs). */
+  onOpen?: () => void
+  src?: string
+  load?: () => Promise<ImagePayload>
+}
+
+/** Image diff panes, by element, so a gallery can be read back from the page. */
+const paneItems = new WeakMap<Element, GalleryItem>()
+/** Where a gallery is gathered from: the PR view's main area (Overview or Diff) or a chat. */
+const GALLERY_ROOTS = '[data-gallery-root], .prv-main, .prv-chat, .chat'
+
+/** Every picture in `root`, in the order they appear: markdown images (loaded or not; ones that
+ *  failed are left out) and image diff panes. */
+export function galleryItems(root: ParentNode): { el: Element; item: GalleryItem }[] {
+  const out: { el: Element; item: GalleryItem }[] = []
+  root.querySelectorAll('.md-img-live, [data-gallery-item]').forEach((el) => {
+    const pane = paneItems.get(el)
+    if (pane) {
+      out.push({ el, item: pane })
+      return
+    }
+    const node = el as HTMLElement
+    const url = node.dataset.imgSrc ?? ''
+    if (!url || node.classList.contains('failed')) return
+    const alt = node.dataset.imgAlt ?? ''
+    const shown = node.querySelector<HTMLImageElement>('img.md-img-el')?.src
+    out.push({ el, item: { key: url, alt, url, ...(alt ? { caption: alt } : {}), ...(shown ? { src: shown } : {}), load: () => fetchUrl(url) } })
+  })
+  return out
+}
+
+/** Opens the lightbox on `el`'s picture, with every picture of its view to step through. */
+export function openGalleryAt(el: Element, fallback: GalleryItem): void {
+  const root = el.closest(GALLERY_ROOTS) ?? document.body
+  const found = galleryItems(root)
+  const index = found.findIndex((f) => f.el === el)
+  if (index < 0) openGallery([fallback], 0)
+  else openGallery(found.map((f) => f.item), index)
+}
+
 let current: { el: HTMLElement; cleanup: () => void } | null = null
 
 export function closeLightbox(): void {
@@ -198,51 +248,177 @@ export function lightboxOpen(): boolean {
   return current !== null
 }
 
-/** The picture large over everything; Esc, the close button or a click outside closes it. */
+/** One picture large over everything (a chat attachment). */
 export function openLightbox(opts: { src: string; alt: string; url?: string | null; caption?: string; onOpen?: () => void }): void {
+  openGallery([{ key: opts.src, alt: opts.alt, src: opts.src, url: opts.url, caption: opts.caption, onOpen: opts.onOpen }], 0)
+}
+
+/** What a gallery item is now: its data URL, a message, or still loading. */
+function itemState(item: GalleryItem): ImagePayload | Error | 'loading' {
+  if (item.src) return { dataUrl: item.src, sizeBytes: null }
+  const done = settled.get(item.key)
+  if (done) return done
+  return item.load ? 'loading' : new Error('no image')
+}
+
+/** The pictures large over everything, Linear-style: `‹` / `›` and ← / → step through them
+ *  (wrapping), a `2 / 5` counter, the caption, Open in browser and a strip of thumbnails. Esc,
+ *  the close button or a click outside closes it; no key reaches the view underneath. */
+export function openGallery(items: GalleryItem[], start: number): void {
   closeLightbox()
+  if (items.length === 0) return
   const previous = document.activeElement as HTMLElement | null
-  const img = h('img', { class: 'lb-img', src: opts.src, alt: opts.alt }) as HTMLImageElement
+  const many = items.length > 1
+  let index = clampIndex(start, items.length)
+
+  const title = h('span', { class: 'lb-title ellipsis' })
+  const counter = h('span', { class: 'lb-count', 'aria-live': 'polite' })
   const meta = h('span', { class: 'lb-meta' })
-  img.addEventListener('load', () => {
-    if (img.naturalWidth) meta.textContent = `${img.naturalWidth} × ${img.naturalHeight}`
-  })
+  const openSlot = h('span', { class: 'lb-open' })
   const close = h(
     'button',
     { class: 'icon-btn lb-close', title: t('img.closeEsc'), 'aria-label': t('common.close'), onClick: () => closeLightbox() },
     icon('x', 16)
   )
-  const openOriginal =
-    opts.url || opts.onOpen
-      ? h(
-          'button',
-          {
-            class: 'btn btn-sm',
-            onClick: () => {
-              if (opts.onOpen) opts.onOpen()
-              else if (opts.url) void openExternal(opts.url)
-            }
-          },
-          icon('external', 13),
-          opts.url ? t('img.openInBrowser') : t('common.openOnGitHub')
-        )
-      : null
-  const stage = h('div', { class: 'lb-stage' }, img)
+  const view = h('div', { class: 'lb-view' })
+  const nav = (dir: 'prev' | 'next') =>
+    h(
+      'button',
+      {
+        class: `lb-nav ${dir}`,
+        title: dir === 'prev' ? t('img.prev') : t('img.next'),
+        'aria-label': dir === 'prev' ? t('img.prev') : t('img.next'),
+        onClick: (e: Event) => {
+          e.stopPropagation()
+          go(applyAction(dir, index, items.length))
+        }
+      },
+      icon(dir === 'prev' ? 'chevron-left' : 'chevron-right', 22)
+    )
+  const stage = h('div', { class: 'lb-stage' }, many ? nav('prev') : null, view, many ? nav('next') : null)
+  const thumbs = many ? h('div', { class: 'lb-thumbs', role: 'tablist', 'aria-label': t('img.thumbs') }) : null
+  const thumbEls: HTMLButtonElement[] = []
+
+  const thumbBody = (item: GalleryItem): HTMLElement => {
+    const state = itemState(item)
+    if (state === 'loading') return h('span', { class: 'lb-thumb-ph' }, icon('image', 14))
+    if (state instanceof Error || !state.dataUrl) return h('span', { class: 'lb-thumb-ph' }, icon('image', 14))
+    return h('img', { src: state.dataUrl, alt: '', draggable: 'false' })
+  }
+  if (thumbs) {
+    items.forEach((item, i) => {
+      const b = h(
+        'button',
+        {
+          class: 'lb-thumb',
+          role: 'tab',
+          title: item.caption || item.alt || t('img.goTo', { n: i + 1 }),
+          'aria-label': t('img.goTo', { n: i + 1 }),
+          onClick: (e: Event) => {
+            e.stopPropagation()
+            go(i)
+          }
+        },
+        thumbBody(item)
+      ) as HTMLButtonElement
+      thumbEls.push(b)
+      thumbs.appendChild(b)
+    })
+  }
+
+  /** Starts loading a picture not loaded yet; the thumbnail (and the view, when it is the one
+   *  shown) fills in when it arrives. */
+  const ensure = (i: number) => {
+    const item = items[i]
+    if (itemState(item) !== 'loading' || !item.load) return
+    const done = () => {
+      if (current?.el !== box) return
+      thumbEls[i]?.replaceChildren(thumbBody(item))
+      if (i === index) render()
+    }
+    loadImage(item.key, item.load).then(done, done)
+  }
+
+  const render = () => {
+    const item = items[index]
+    const label = item.caption || item.alt || t('md.image')
+    title.textContent = label
+    title.title = label
+    box.setAttribute('aria-label', many ? `${label} (${counterText(index, items.length)})` : label)
+    counter.textContent = counterText(index, items.length)
+    meta.textContent = ''
+    replace(
+      openSlot,
+      item.url || item.onOpen
+        ? h(
+            'button',
+            {
+              class: 'btn btn-sm',
+              onClick: () => {
+                if (item.onOpen) item.onOpen()
+                else if (item.url) void openExternal(item.url)
+              }
+            },
+            icon('external', 13),
+            item.url ? t('img.openInBrowser') : t('common.openOnGitHub')
+          )
+        : null
+    )
+    const state = itemState(item)
+    if (state === 'loading') {
+      view.replaceChildren(h('div', { class: 'lb-msg' }, h('span', { class: 'spinner sm' }), t('img.loading')))
+      ensure(index)
+    } else if (state instanceof Error || (!state.tooLarge && !state.dataUrl)) {
+      view.replaceChildren(h('div', { class: 'lb-msg' }, icon('image', 16), t('img.loadFailed')))
+    } else if (state.tooLarge || !state.dataUrl) {
+      meta.textContent = formatBytes(state.sizeBytes)
+      view.replaceChildren(h('div', { class: 'lb-msg' }, icon('image', 16), tooLargeText(state.sizeBytes)))
+    } else {
+      const img = h('img', { class: 'lb-img', src: state.dataUrl, alt: item.alt }) as HTMLImageElement
+      img.addEventListener('load', () => {
+        if (img.naturalWidth) meta.textContent = [`${img.naturalWidth} × ${img.naturalHeight}`, formatBytes(state.sizeBytes)].filter(Boolean).join(' · ')
+      })
+      view.replaceChildren(img)
+    }
+    thumbEls.forEach((b, i) => {
+      b.classList.toggle('on', i === index)
+      b.setAttribute('aria-selected', i === index ? 'true' : 'false')
+    })
+    const on = thumbEls[index]
+    if (on && thumbs) {
+      // Only the strip scrolls (never scrollIntoView, which could move the page underneath).
+      const left = on.offsetLeft - (thumbs.clientWidth - on.offsetWidth) / 2
+      thumbs.scrollTo({ left: Math.max(0, left) })
+    }
+    // The neighbours load quietly, so ← / → rarely wait.
+    for (const n of neighbours(index, items.length)) ensure(n)
+  }
+
+  const go = (i: number) => {
+    const next = clampIndex(i, items.length)
+    if (next === index) return
+    index = next
+    render()
+  }
+
   const box = h(
     'div',
-    { class: 'lightbox', role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.caption || opts.alt || t('md.image') },
-    h('div', { class: 'lb-bar' }, h('span', { class: 'lb-title ellipsis' }, opts.caption || opts.alt || t('md.image')), meta, h('span', { class: 'grow' }), openOriginal, close),
-    stage
+    { class: `lightbox${many ? ' gallery' : ''}`, role: 'dialog', 'aria-modal': 'true' },
+    h('div', { class: 'lb-bar' }, counter, title, meta, h('span', { class: 'grow' }), openSlot, close),
+    stage,
+    thumbs
   )
   box.addEventListener('click', (e) => {
-    if (e.target === box || e.target === stage) closeLightbox()
+    if (e.target === box || e.target === stage || e.target === view) closeLightbox()
   })
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return
-    // Capture phase: the view under the lightbox never sees this Esc.
+    const action = galleryKeyAction(e, items.length)
+    if (!action) return
+    // Capture phase: the view under the lightbox never sees these keys (no scrolling either).
     e.preventDefault()
     e.stopPropagation()
-    closeLightbox()
+    if (action === 'close') closeLightbox()
+    else go(applyAction(action, index, items.length))
   }
   document.addEventListener('keydown', onKey, true)
   current = {
@@ -253,6 +429,7 @@ export function openLightbox(opts: { src: string; alt: string; url?: string | nu
     }
   }
   document.body.appendChild(box)
+  render()
   close.focus()
 }
 
@@ -275,14 +452,15 @@ export function imageCompare(panes: ImagePane[], opts: { path: string; openOnGit
   for (const pane of panes) {
     const meta = h('span', { class: 'imgd-meta' })
     const stage = h('div', { class: 'imgd-stage' }, h('div', { class: 'imgd-loading' }, h('span', { class: 'spinner sm' }), t('img.loading')))
-    box.appendChild(
-      h(
-        'div',
-        { class: `imgd-pane ${pane.tone}` },
-        h('div', { class: 'imgd-head' }, h('span', { class: 'imgd-label' }, pane.label), meta),
-        stage
-      )
+    const paneEl = h(
+      'div',
+      { class: `imgd-pane ${pane.tone}`, 'data-gallery-item': '' },
+      h('div', { class: 'imgd-head' }, h('span', { class: 'imgd-label' }, pane.label), meta),
+      stage
     )
+    const item: GalleryItem = { key: pane.key, alt: opts.path, caption: `${pane.label} · ${opts.path}`, onOpen: opts.openOnGitHub, load: pane.load }
+    paneItems.set(paneEl, item)
+    box.appendChild(paneEl)
     const show = (result: ImagePayload | Error) => {
       if (result instanceof Error || (!result.tooLarge && !result.dataUrl)) {
         stage.replaceChildren(
@@ -309,9 +487,7 @@ export function imageCompare(panes: ImagePane[], opts: { path: string; openOnGit
         const dims = img.naturalWidth ? `${img.naturalWidth} × ${img.naturalHeight}` : ''
         meta.textContent = [dims, formatBytes(result.sizeBytes)].filter(Boolean).join(' · ')
       })
-      img.addEventListener('click', () =>
-        openLightbox({ src, alt: opts.path, caption: `${pane.label} · ${opts.path}`, onOpen: opts.openOnGitHub })
-      )
+      img.addEventListener('click', () => openGalleryAt(paneEl, { ...item, src }))
       stage.replaceChildren(img)
     }
     const done = settled.get(pane.key)

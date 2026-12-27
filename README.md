@@ -17,7 +17,7 @@ orca plugin install OctavioSerpe/pr-review-plugin
 - **Net lines, Linear-style:** every `+additions −deletions` (PR header, Batch Hub rows and summary, sidebar list) counts only the **implementation** lines. Hover it for the breakdown: Implementation, Tests, Documentation, Scripts & config, and Dependencies & generated (lockfiles, snapshots, `*.gen.ts`), with a Total. A docs-only or deps-only PR shows its real total with a `docs` or `deps` tag, never `+0 −0`.
 - **Linear-style overview and diffs:** a two-column overview, split and unified diffs, syntax and word-level highlights, a file tree and per-file "Reviewed".
 - **Recursive `Cmd+Click` Go to Definition:** a side peek with closable tabs, `←` / `→` history, Expand 30 lines, Full file, Open in Orca and Ask agent.
-- **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox, and Before/After previews of changed images.
+- **Inline images:** pictures in descriptions and comments (private GitHub attachments too) with a lightbox gallery (`←` / `→` and thumbnails, like Linear), and Before/After previews of changed images.
 - **Comments and reviews:** single and multi-line comments, code suggestions as mini-diffs, pending reviews, replies and resolve. **Edit or delete your own comments** in place, and switch a PR between **Draft and Ready for review**.
 - **Failed CI logs + "Ask agent why it failed":** click a failed check to read the relevant part of its log, then hand it to the agent in one click.
 - **Expand context lines in the diff:** `↑` / `↓` / `↕ Expand N lines` above, between and below hunks, Linear-style.
@@ -133,7 +133,7 @@ Copy a message with several PR links, for example a Slack thread asking for revi
 ![Dark PR overview with a Markdown description and an inline load-test chart, and a side rail with status, reviewers, checks and changed files](assets/screenshot-overview-dark.png)
 
 - The description as safe Markdown, with the commits and activity below it.
-- **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place, private GitHub attachments (`github.com/user-attachments/...`) included. Click one to open it in a lightbox; `Esc` or a click outside closes it, and a button opens the original in your browser.
+- **Inline images:** screenshots and charts in descriptions and comments (`![alt](url)` or `<img>`) load in place, private GitHub attachments (`github.com/user-attachments/...`) included. Click one to open it in a lightbox with every picture of the view (description, comments, threads, and the image previews on Diff): step through them with `‹` / `›` or `←` / `→` (they wrap around), see where you are (`2 / 5`) and the caption, and jump to any picture from the thumbnail strip. A picture that has not loaded yet loads when you reach it. `Esc` or a click outside closes it, and a button opens the original in your browser.
 - Click a commit to open its diff, or expand it to read the full message.
 - A side rail with review status, reviewers, CI checks and branch state (up to date, behind or conflicts).
 - <a id="review-status-at-a-glance"></a>**Review status, at a glance.** The same badges show in the Batch Hub rows, the PR header (on Overview and on Diff), the side rail and the PR list in the sidebar:
@@ -212,6 +212,7 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 | ⌘/Ctrl + V in the chat input | Attach a copied screenshot or file (copied text pastes as text) |
 | ⌘/Ctrl + Click on a symbol in a diff or in the peek | Go to Definition in a side peek (a new tab from inside the peek) |
 | Alt + ← / Alt + → in the peek | Back / Forward between definition tabs |
+| ← / → in the image lightbox | Previous / next picture (Home / End: first / last) |
 | ⌘/Ctrl + Enter | Send the form you are in: submit the review (Comment, Approve or Request changes), post an Overview comment, add an inline comment to your review, send a reply, or confirm a merge (Squash, Merge or Rebase) from its title or message. Each submit button shows the hint: `⌘↵` on macOS, `Ctrl↵` elsewhere |
 | ↵ in the chat while the agent answers | Queue the message (see the queue above) |
 | Esc | Close a popover, the image lightbox or the definition tab on screen, cancel an inline comment or a reply, or leave the Overview comment box (the draft stays) |
