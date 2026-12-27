@@ -4,7 +4,13 @@ Review GitHub pull requests and GitLab merge requests inside [Orca](https://www.
 
 ![PR Review in Orca: a split diff with two selected lines and an inline comment, next to the agent chat explaining a race between replicas](assets/cover.png)
 
+**Recommended (1-click in Orca Plugin Store):** [orca.dev/plugins/OctavioSerpe/pr-review-plugin](https://orca.dev/plugins/OctavioSerpe/pr-review-plugin) (or search **PR Review** in Orca → **Settings → Plugins**)
+
+**Or via CLI:**
+
 ```sh
+orca plugin install octavioserpe.pr-review
+# or
 orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
@@ -200,7 +206,13 @@ PR Review's settings are in Orca's plugin settings.
 
 ## Install
 
+**Recommended (1-click in Orca Plugin Store):** [orca.dev/plugins/OctavioSerpe/pr-review-plugin](https://orca.dev/plugins/OctavioSerpe/pr-review-plugin) (or search **PR Review** in Orca → **Settings → Plugins**)
+
+**Or via CLI:**
+
 ```sh
+orca plugin install octavioserpe.pr-review
+# or
 orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
