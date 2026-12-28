@@ -21,6 +21,7 @@ import type {
 import { summarizeDiffCategories, type DiffStats } from '../shared/fileCategory.ts'
 import { t } from '../shared/i18n.ts'
 import { DEFAULT_HOST, repoSlug, type RepoRef } from '../shared/keys.ts'
+import type { GhAccounts } from './accounts.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type RunOptions, type Runner } from './exec.ts'
 import type { PullRequestProvider } from './gitlab.ts'
@@ -276,6 +277,8 @@ export const MERGE_FLAGS: Record<MergeMethod, string> = { squash: '--squash', me
 export interface GitHubDeps {
   run: Runner
   gh: () => Promise<string>
+  /** Picks the login that sees each repository; without it, always the active one. */
+  accounts?: GhAccounts
 }
 
 export class GitHub implements PullRequestProvider {
@@ -287,14 +290,16 @@ export class GitHub implements PullRequestProvider {
     this.deps = deps
   }
 
-  private async gh(args: string[], options?: RunOptions): Promise<string> {
+  private async gh(ref: RepoRef, args: string[], options?: RunOptions): Promise<string> {
     const bin = await this.deps.gh()
-    const { stdout } = await this.deps.run(bin, args, options)
+    // No repository (the panel's viewer without a workspace): the active login.
+    const env = ref.owner ? await this.deps.accounts?.env(ref) : undefined
+    const { stdout } = await this.deps.run(bin, args, env ? { ...options, env } : options)
     return stdout
   }
 
-  private async ghJson<T>(args: string[], options?: RunOptions): Promise<T> {
-    const out = await this.gh(args, options)
+  private async ghJson<T>(ref: RepoRef, args: string[], options?: RunOptions): Promise<T> {
+    const out = await this.gh(ref, args, options)
     try {
       return JSON.parse(out) as T
     } catch {
@@ -308,6 +313,7 @@ export class GitHub implements PullRequestProvider {
 
   private async graphql<T>(ref: RepoRef, query: string, variables: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const result = await this.ghJson<{ data?: T; errors?: { message?: string }[] }>(
+      ref,
       [...this.apiArgs(ref), 'graphql', '--input', '-'],
       { input: JSON.stringify({ query, variables }), signal }
     )
@@ -318,11 +324,13 @@ export class GitHub implements PullRequestProvider {
     return result.data
   }
 
-  /** The login `gh` uses for this host, or null when `gh api user` fails. */
+  /** The login `gh` uses for this repository, or null when `gh api user` fails. */
   async viewer(ref: RepoRef): Promise<string | null> {
+    const account = ref.owner ? await this.deps.accounts?.forRepo(ref) : null
+    if (account) return account.login
     if (this.viewers.has(ref.host)) return this.viewers.get(ref.host) ?? null
     try {
-      const out = await this.gh([...this.apiArgs(ref), 'user', '--jq', '.login'], { timeoutMs: 15_000 })
+      const out = await this.gh(ref, [...this.apiArgs(ref), 'user', '--jq', '.login'], { timeoutMs: 15_000 })
       const value = out.trim() || null
       this.viewers.set(ref.host, value)
       return value
@@ -351,7 +359,7 @@ export class GitHub implements PullRequestProvider {
     ]
     const search = (options.search ?? '').trim()
     if (search) args.push('--search', search)
-    const raw = await this.ghJson<RawPr[]>(args, { signal: options.signal })
+    const raw = await this.ghJson<RawPr[]>(ref, args, { signal: options.signal })
     return raw.map((pr) => toSummary(pr))
   }
 
@@ -359,7 +367,7 @@ export class GitHub implements PullRequestProvider {
    *  (open conversations and the files' lines), for the Batch Hub. */
   async summary(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrSummary> {
     const [raw, extras] = await Promise.all([
-      this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', LIST_FIELDS], { signal }),
+      this.ghJson<RawPr>(ref, ['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', LIST_FIELDS], { signal }),
       this.rowExtras(ref, number, signal)
     ])
     return {
@@ -423,7 +431,7 @@ export class GitHub implements PullRequestProvider {
 
   async getPr(ref: RepoRef, number: number, signal?: AbortSignal): Promise<PrDetail> {
     const [raw, threads, viewer] = await Promise.all([
-      this.ghJson<RawPr>(['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', VIEW_FIELDS], {
+      this.ghJson<RawPr>(ref, ['pr', 'view', String(number), '--repo', repoSlug(ref), '--json', VIEW_FIELDS], {
         signal
       }),
       this.threads(ref, number, signal),
@@ -480,7 +488,7 @@ export class GitHub implements PullRequestProvider {
   }
 
   async diff(ref: RepoRef, number: number, signal?: AbortSignal): Promise<string> {
-    return this.gh(['pr', 'diff', String(number), '--repo', repoSlug(ref)], {
+    return this.gh(ref, ['pr', 'diff', String(number), '--repo', repoSlug(ref)], {
       signal,
       timeoutMs: 120_000
     })
@@ -489,6 +497,7 @@ export class GitHub implements PullRequestProvider {
   /** One commit's own diff (against its first parent). */
   async commitDiff(ref: RepoRef, sha: string, signal?: AbortSignal): Promise<string> {
     return this.gh(
+      ref,
       [...this.apiArgs(ref), '-H', 'Accept: application/vnd.github.diff', `repos/${ref.owner}/${ref.repo}/commits/${sha}`],
       { signal, timeoutMs: 120_000 }
     )
@@ -499,6 +508,7 @@ export class GitHub implements PullRequestProvider {
     const segments = contentsPath(path)
     if (!segments) throw new CommandError(t('w.badPath', { path }))
     return this.gh(
+      ref,
       [...this.apiArgs(ref), '-H', 'Accept: application/vnd.github.raw', `repos/${ref.owner}/${ref.repo}/contents/${segments}?ref=${sha}`],
       { signal, timeoutMs: 60_000 }
     )
@@ -511,7 +521,7 @@ export class GitHub implements PullRequestProvider {
     if (!segments) throw new CommandError(t('w.badPath', { path }))
     let raw: { size?: unknown; encoding?: unknown; content?: unknown; type?: unknown }
     try {
-      raw = await this.ghJson([...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/contents/${segments}?ref=${sha}`], {
+      raw = await this.ghJson(ref, [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/contents/${segments}?ref=${sha}`], {
         signal,
         timeoutMs: 60_000
       })
@@ -528,6 +538,7 @@ export class GitHub implements PullRequestProvider {
   /** The commit a PR's diff starts from: the merge base of its base branch and head. */
   async mergeBase(ref: RepoRef, base: string, head: string, signal?: AbortSignal, _number?: number): Promise<string | null> {
     const out = await this.gh(
+      ref,
       [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/compare/${/^[\w./-]+$/.test(base) ? base : encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'],
       { signal, timeoutMs: 60_000 }
     )
@@ -537,7 +548,7 @@ export class GitHub implements PullRequestProvider {
 
   /** A commit's first parent. */
   async parentOf(ref: RepoRef, sha: string, signal?: AbortSignal): Promise<string | null> {
-    const out = await this.gh([...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/commits/${sha}`, '--jq', '.parents[0].sha'], {
+    const out = await this.gh(ref, [...this.apiArgs(ref), `repos/${ref.owner}/${ref.repo}/commits/${sha}`, '--jq', '.parents[0].sha'], {
       signal,
       timeoutMs: 60_000
     })
@@ -549,6 +560,7 @@ export class GitHub implements PullRequestProvider {
   async searchCode(ref: RepoRef, symbol: string, signal?: AbortSignal): Promise<string[]> {
     if (!/^[A-Za-z_$][\w$]{0,100}$/.test(symbol)) return []
     const out = await this.gh(
+      ref,
       [...this.apiArgs(ref), '-X', 'GET', 'search/code', '-f', `q=${symbol} repo:${ref.owner}/${ref.repo}`, '-f', 'per_page=20', '--jq', '.items[].path'],
       { signal, timeoutMs: 20_000 }
     )
@@ -571,12 +583,13 @@ export class GitHub implements PullRequestProvider {
     if (withMessage && options.subject) args.push(`--subject=${options.subject}`)
     const body = withMessage && options.body !== undefined && options.body.trim() ? options.body : undefined
     if (body !== undefined) args.push('--body-file', '-')
-    await this.gh(args, { timeoutMs: 120_000, ...(body !== undefined ? { input: body } : {}) })
+    await this.gh(ref, args, { timeoutMs: 120_000, ...(body !== undefined ? { input: body } : {}) })
   }
 
   /** A comment in the PR conversation; answers the comment URL `gh` prints. */
   async comment(ref: RepoRef, number: number, body: string): Promise<string | null> {
     const out = await this.gh(
+      ref,
       ['pr', 'comment', String(number), '--repo', repoSlug(ref), '--body-file', '-'],
       { input: body }
     )
@@ -592,6 +605,7 @@ export class GitHub implements PullRequestProvider {
   ): Promise<string | null> {
     const body = { ...restComment(comment), commit_id: commitId }
     const out = await this.ghJson<{ html_url?: string }>(
+      ref,
       [
         ...this.apiArgs(ref),
         '--method',
@@ -617,6 +631,7 @@ export class GitHub implements PullRequestProvider {
     }
     if (review.commitId) payload.commit_id = review.commitId
     const out = await this.ghJson<{ html_url?: string; state?: string }>(
+      ref,
       [
         ...this.apiArgs(ref),
         '--method',
@@ -640,27 +655,28 @@ export class GitHub implements PullRequestProvider {
   /** `gh run view --log-failed` of a GitHub Actions job (or of the whole run). */
   async failedLog(ref: RepoRef, runId: number, jobId: number | null, signal?: AbortSignal): Promise<string> {
     const args = ['run', 'view', String(runId), '--repo', repoSlug(ref), ...(jobId ? ['--job', String(jobId)] : []), '--log-failed']
-    return this.gh(args, { signal, timeoutMs: 120_000 })
+    return this.gh(ref, args, { signal, timeoutMs: 120_000 })
   }
 
   /** A check run's report and its annotations. */
   async checkRun(ref: RepoRef, id: number, signal?: AbortSignal): Promise<{ run: Record<string, unknown>; annotations: unknown }> {
     const base = `repos/${ref.owner}/${ref.repo}/check-runs/${id}`
     const [run, annotations] = await Promise.all([
-      this.ghJson<Record<string, unknown>>([...this.apiArgs(ref), base], { signal, timeoutMs: 30_000 }),
-      this.ghJson<unknown>([...this.apiArgs(ref), `${base}/annotations?per_page=50`], { signal, timeoutMs: 30_000 }).catch(() => [])
+      this.ghJson<Record<string, unknown>>(ref, [...this.apiArgs(ref), base], { signal, timeoutMs: 30_000 }),
+      this.ghJson<unknown>(ref, [...this.apiArgs(ref), `${base}/annotations?per_page=50`], { signal, timeoutMs: 30_000 }).catch(() => [])
     ])
     return { run, annotations }
   }
 
   /** Who wrote a comment (to refuse editing anyone else's). */
   async commentAuthor(ref: RepoRef, kind: CommentKind, id: number): Promise<string> {
-    const out = await this.gh([...this.apiArgs(ref), commentApiPath(ref.owner, ref.repo, kind, id), '--jq', '.user.login'], { timeoutMs: 20_000 })
+    const out = await this.gh(ref, [...this.apiArgs(ref), commentApiPath(ref.owner, ref.repo, kind, id), '--jq', '.user.login'], { timeoutMs: 20_000 })
     return out.trim()
   }
 
   async editComment(ref: RepoRef, kind: CommentKind, id: number, body: string): Promise<string> {
     const out = await this.ghJson<{ body?: string }>(
+      ref,
       [...this.apiArgs(ref), '--method', 'PATCH', commentApiPath(ref.owner, ref.repo, kind, id), '--input', '-'],
       { input: JSON.stringify({ body }) }
     )
@@ -668,12 +684,12 @@ export class GitHub implements PullRequestProvider {
   }
 
   async deleteComment(ref: RepoRef, kind: CommentKind, id: number): Promise<void> {
-    await this.gh([...this.apiArgs(ref), '--method', 'DELETE', commentApiPath(ref.owner, ref.repo, kind, id)])
+    await this.gh(ref, [...this.apiArgs(ref), '--method', 'DELETE', commentApiPath(ref.owner, ref.repo, kind, id)])
   }
 
   /** Draft (`gh pr ready --undo`) or ready for review (`gh pr ready`). */
   async setDraft(ref: RepoRef, number: number, draft: boolean): Promise<void> {
-    await this.gh(['pr', 'ready', String(number), '--repo', repoSlug(ref), ...(draft ? ['--undo'] : [])], { timeoutMs: 60_000 })
+    await this.gh(ref, ['pr', 'ready', String(number), '--repo', repoSlug(ref), ...(draft ? ['--undo'] : [])], { timeoutMs: 60_000 })
   }
 
   async setResolved(ref: RepoRef, threadId: string, resolved: boolean): Promise<boolean> {

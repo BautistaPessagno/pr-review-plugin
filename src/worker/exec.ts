@@ -11,6 +11,8 @@ export interface RunOptions {
   input?: string
   signal?: AbortSignal
   timeoutMs?: number
+  /** Added to the child's environment. */
+  env?: Record<string, string>
 }
 
 export interface RunResult {
@@ -101,7 +103,7 @@ export const runFile: Runner = (file, args, options = {}) =>
         args,
         {
           cwd: options.cwd,
-          env: childEnv(),
+          env: { ...childEnv(), ...options.env },
           maxBuffer: 256 * 1024 * 1024,
           timeout: options.timeoutMs ?? 90_000,
           signal: options.signal,

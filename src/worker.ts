@@ -37,6 +37,7 @@ import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spaw
 import { GitHub, contentsPath } from './worker/github.ts'
 import { GitLab } from './worker/gitlab.ts'
 import { CodeHost } from './worker/gitlab.ts'
+import { GhAccounts } from './worker/accounts.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
 import { writeBatchPointer, writePointer } from './worker/pointer.ts'
 import {
@@ -81,6 +82,8 @@ export interface WorkerDeps {
   now?: () => number
 }
 
+/** The `gh` login picked for each repository, by lowercase slug. */
+export const ACCOUNTS_KEY = 'accounts'
 /** A PR the worker could not open in a tab (no local workspace), left for the panel to show. */
 export const PENDING_OPEN_KEY = 'pendingOpen'
 /** Orca's UI language as a frame last reported it: the worker has no locale of its own. */
@@ -349,8 +352,14 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     if (host === 'github.com') return false
     return /(^|\.)gitlab\./i.test(host) || host === await gitLabHost()
   }
+  const chosenAccounts = async (): Promise<Record<string, string>> => {
+    const value = await orca.storage.get(ACCOUNTS_KEY)
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, string>) : {}
+  }
+  const chosenAccount = async (ref: RepoRef) => (await chosenAccounts())[repoSlug(ref).toLowerCase()] ?? null
+  const accounts = new GhAccounts({ run: deps.run, gh, chosen: chosenAccount, now: deps.now })
   const github = new CodeHost({
-    github: new GitHub({ run: deps.run, gh }),
+    github: new GitHub({ run: deps.run, gh, accounts }),
     gitlab: new GitLab({ run: deps.run, glab }),
     isGitLab
   })
@@ -423,6 +432,8 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   const media = new Media({
     token: async () => (await deps.run(await gh(), ['auth', 'token', '--hostname', 'github.com'], { timeoutMs: 10_000 })).stdout,
+    // The active one too: `token` is kept for a while, so it may be from before a `gh auth switch`.
+    otherTokens: async () => (await accounts.all('github.com')).map((a) => a.token),
     ...deps.media
   })
   const mediaFail = (error: unknown): never => {
@@ -736,7 +747,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   // ---------------------------------------------------------------- status bar: the branch's PR
 
-  const branchPrs = new BranchPrs({ run: deps.run, gh, glab, isGitLab })
+  const branchPrs = new BranchPrs({ run: deps.run, gh, accounts, glab, isGitLab })
   const statusOn = deps.statusBar !== false && orca.host.has('statusBar.update')
   let statusSeq = 0
   let lastStatus = ''
@@ -920,6 +931,30 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
         return github.viewer(current ?? { host, owner: '', repo: '' })
       })
       return cliError ? { ...ctx, ghError: cliError } : ctx
+    }),
+
+    orca.panels.handle('repo.account', async (input) => {
+      const ref = refOf(input)
+      const gitHub = (await github.forRef(ref)).kind === 'github'
+      const [login, logins, chosen] = await Promise.all([
+        github.viewer(ref).catch(() => null),
+        gitHub ? accounts.names(ref.host).catch(() => []) : [],
+        chosenAccount(ref).catch(() => null)
+      ])
+      return { login, logins, chosen: chosen && logins.includes(chosen) ? chosen : null }
+    }),
+
+    orca.panels.handle('repo.setAccount', async (input) => {
+      const ref = refOf(input)
+      const { login } = input
+      if (login !== null && !(await accounts.names(ref.host)).includes(login)) fail('invalid_params', t('w.unknownAccount', { login: String(login) }))
+      const key = repoSlug(ref).toLowerCase()
+      const { [key]: _old, ...rest } = await chosenAccounts()
+      await orca.storage.set(ACCOUNTS_KEY, login === null ? rest : { ...rest, [key]: login })
+      accounts.forget(ref)
+      invalidateRepo(ref)
+      orca.panels.post('account.changed', { repo: repoSlug(ref) })
+      return null
     }),
 
     orca.panels.handle('repo.remember', async (input) => {

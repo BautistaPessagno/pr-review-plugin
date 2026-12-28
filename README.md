@@ -200,7 +200,7 @@ PR Review's settings are in Orca's plugin settings.
 ## Requirements
 
 - [Orca](https://www.onorca.dev) 1.4.300 or later.
-- For GitHub repositories, the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
+- For GitHub repositories, the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`. With several accounts signed in, see [Several GitHub accounts](#several-github-accounts).
 - For GitLab repositories, the [GitLab CLI](https://gitlab.com/gitlab-org/cli) signed in with `glab auth login`. GitLab links use `/-/merge_requests/123`, and nested namespaces such as `group/subgroup/project` are supported.
 - For the chat, at least one agent CLI installed and signed in: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), Codex (`codex`), Antigravity (`agy`) or Devin (`devin`).
 
@@ -217,6 +217,10 @@ orca plugin install OctavioSerpe/pr-review-plugin
 ```
 
 Orca shows what the plugin can access and asks you to approve it. Then open the **PR Review** panel in the right sidebar and pick a PR.
+
+### Several GitHub accounts
+
+Sign in to each account once with `gh auth login`. For each repository, the plugin tries the active account first and then the others, and uses the first that can see it. The panel shows which one next to the repository, and each PR shows it next to the review and merge buttons. Hover the name to pick another one for that repository; the plugin remembers it. Your active `gh` account never changes. This needs a `gh` whose `gh auth status` supports `--json`; an older one keeps using the active account. The agent chat's own `gh` commands also use the active account.
 
 ### GitLab
 

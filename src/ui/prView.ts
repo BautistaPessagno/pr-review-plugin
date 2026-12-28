@@ -35,6 +35,7 @@ import { DefinitionView } from './definitionView.ts'
 import type { BatchSwitcher } from './batchSwitcher.ts'
 import { categoryLabel, categoryShort, diffStat, filterChoices } from './diffStats.ts'
 import { FileDiff, threadElement, type CommentContext, type DefinitionClick, type DiffHost } from './diffView.ts'
+import { AccountPicker } from './account.ts'
 import { autosize, avatar, fileIcon, fullTime, h, icon, isSubmitKey, relTime, replace, scrollWithin, submitHint, submitKbd, submitOnModEnter, type Child } from './dom.ts'
 import { renderMarkdown } from './markdown.ts'
 import { anchoredScrollTop, anchorTarget, FrameThrottle, isAtBottom, pickActiveFile } from './scrollSpy.ts'
@@ -282,6 +283,7 @@ export class PrView {
   private fileCache = new Map<string, Promise<string[] | null>>()
   private resizeObs: ResizeObserver | null = null
   private disposed = false
+  private readonly account = new AccountPicker(() => void this.refresh())
   /** Where this PR's tab was (`uistate:pr:…`), saved as it changes and put back on mount. */
   private ui: PrUiState = {}
   private readonly uiKey: string
@@ -487,6 +489,7 @@ export class PrView {
     this.captureUi()
     void uiStates().flush(this.uiKey)
     this.disposed = true
+    this.account.dispose()
     this.addPop?.dispose()
     this.chat.dispose()
     this.observer?.disconnect()
@@ -506,6 +509,7 @@ export class PrView {
     this.loadingPr = true
     this.error = null
     this.renderTop()
+    void this.account.load(this.opts.repo)
     let cachedAt: number | null = null
     try {
       const { cachedAt: at, ...pr } = await request('pr.get', { repo: this.opts.repo, number: this.opts.number, ...(force ? { force: true } : {}) }, { timeoutMs: 90_000 })
@@ -1313,6 +1317,7 @@ export class PrView {
       this.nav,
       h('div', { class: 'pill-tabs', role: 'tablist' }, pill('overview', 'Overview', null), pill('diff', 'Diff', files || null)),
       h('span', { class: 'grow' }),
+      this.account.el,
       pr && pr.checks.state !== 'none' ? this.checksControl(pr) : null,
       pr ? this.mergeControl(pr) : null,
       this.reviewControl(),

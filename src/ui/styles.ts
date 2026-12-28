@@ -482,6 +482,12 @@ button.sha:hover { color: var(--fg); background: var(--surface-3); }
 .list-title-text { white-space: nowrap; flex: none; }
 .list-title .follow, .list-title .follow .ellipsis { min-width: 0; white-space: nowrap; }
 .list-foot { white-space: nowrap; }
+.account { font-size: 11.5px; color: var(--muted-fg); display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 45%; flex: none; white-space: nowrap; }
+.account:empty { display: none; }
+.account-select { appearance: none; field-sizing: content; min-width: 0; height: 24px; padding: 0 18px 0 5px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-overflow: ellipsis; cursor: pointer; }
+.account-select + * { margin-left: -18px; pointer-events: none; opacity: 0; flex: none; }
+.account:hover .account-select + *, .account-select:focus-visible + * { opacity: 1; }
+.account-select:hover, .account-select:focus-visible { border-color: var(--line-strong); background: var(--bg); color: var(--fg); }
 .follow { font-size: 11px; color: var(--muted-fg); display: inline-flex; align-items: center; gap: 3px; }
 .follow.on { color: var(--primary); }
 .follow-short { display: none; }

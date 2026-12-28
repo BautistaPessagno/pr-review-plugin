@@ -40,6 +40,15 @@ export interface RepoContext {
   ghError?: string
 }
 
+export interface RepoAccount {
+  /** The login in use, or null when unknown. */
+  login: string | null
+  /** The host's signed-in `gh` logins (empty for GitLab). */
+  logins: string[]
+  /** The login the user picked; null when it is picked by who sees the repo. */
+  chosen: string | null
+}
+
 export interface CheckItem {
   name: string
   workflow?: string
@@ -423,6 +432,10 @@ declare module 'orca' {
     'app.locale': { input: { locale: string }; output: { lang: 'en' | 'es' } }
     /** Focused workspace's repo, Orca's projects and recent repos. */
     'repo.context': { output: RepoContext }
+    /** The login a repo uses, and the ones to pick from. */
+    'repo.account': { input: { repo: string }; output: RepoAccount }
+    /** Picks a repo's login and keeps it; null goes back to the first that sees the repo. */
+    'repo.setAccount': { input: { repo: string; login: string | null }; output: null }
     /** Remembers a repo the user picked or typed. */
     'repo.remember': { input: { repo: string }; output: { options: RepoOption[] } }
     /** Answers from the worker's cache for a few minutes unless `force` (Refresh). `cachedAt`
@@ -637,6 +650,8 @@ declare module 'orca' {
     'chat.error': { runId: string; key: string; error: string; message: ChatMessage | null }
     /** A PR a command could not open in a tab (no local workspace): the panel shows it. */
     'pr.open': { repo: string; number: number }
+    /** Another login was picked for this repo. */
+    'account.changed': { repo: string }
     /** One Batch Hub row as soon as it loaded (or failed). */
     'batch.item': { id: string; index: number; item: BatchItem }
   }

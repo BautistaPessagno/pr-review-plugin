@@ -252,6 +252,9 @@ export interface MediaDeps {
   lookup?: Lookup
   /** A GitHub token for github.com, or null (then images load without one). */
   token?: () => Promise<string | null>
+  /** Tokens to try when GitHub answers 404 with the first: an attachment's URL does not say which
+   *  repository, and so which login, it belongs to. */
+  otherTokens?: () => Promise<string[]>
   maxBytes?: number
   now?: () => number
 }
@@ -267,6 +270,7 @@ export class Media {
   private readonly transport: Transport
   private readonly lookup: Lookup
   private readonly getToken: () => Promise<string | null>
+  private readonly otherTokens: () => Promise<string[]>
   readonly maxBytes: number
   private readonly now: () => number
 
@@ -274,6 +278,7 @@ export class Media {
     this.transport = deps.transport ?? nodeTransport
     this.lookup = deps.lookup ?? systemLookup
     this.getToken = deps.token ?? (async () => null)
+    this.otherTokens = deps.otherTokens ?? (async () => [])
     this.maxBytes = deps.maxBytes ?? MAX_IMAGE_BYTES
     this.now = deps.now ?? Date.now
   }
@@ -340,7 +345,7 @@ export class Media {
     // Frames that ask for the same picture at once share one download (it has its own timeout).
     let running = this.pending.get(key)
     if (!running) {
-      running = this.load(url).finally(() => this.pending.delete(key))
+      running = this.loadWithAnyToken(url).finally(() => this.pending.delete(key))
       this.pending.set(key, running)
     }
     const payload = await running
@@ -362,7 +367,24 @@ export class Media {
     }
   }
 
-  private async load(start: URL): Promise<ImagePayload> {
+  private async loadWithAnyToken(url: URL): Promise<ImagePayload> {
+    try {
+      return await this.load(url)
+    } catch (error) {
+      const hidden = (e: unknown) => e instanceof MediaError && e.code === 'not_found'
+      if (!hidden(error) || url.protocol !== 'https:' || !isGitHubHost(url.hostname)) throw error
+      for (const token of await this.otherTokens().catch(() => [])) {
+        try {
+          return await this.load(url, token)
+        } catch (next) {
+          if (!hidden(next)) throw next
+        }
+      }
+      throw error
+    }
+  }
+
+  private async load(start: URL, otherToken?: string): Promise<ImagePayload> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
     try {
@@ -377,7 +399,7 @@ export class Media {
           'User-Agent': 'orca-pr-review'
         }
         if (authHost && url.protocol === 'https:' && url.hostname.toLowerCase() === authHost) {
-          const token = await this.token()
+          const token = otherToken ?? (await this.token())
           if (token) headers.Authorization = `Bearer ${token}`
         }
         let res: ImageResponse

@@ -4,6 +4,7 @@ import type { PrSummary, RepoContext, RepoOption } from '../protocol.ts'
 import { findPrRef, parseRepoSlug, repoSlug, type PrRefMatch, type RepoRef } from '../shared/keys.ts'
 import { errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
 import { dateLocale, t } from '../shared/i18n.ts'
+import { AccountPicker } from './account.ts'
 import { debounce, h, icon, relTime, replace } from './dom.ts'
 import { linkPlaceholders, linkState, pasteAsOneLine, pickPlaceholder, searchPlaceholders } from './openBar.ts'
 import { diffStat } from './diffStats.ts'
@@ -79,6 +80,7 @@ export class PanelApp {
   private view: PrView | null = null
   private activeNumber: number | null = null
   private listSeq = 0
+  private readonly account = new AccountPicker(() => void this.loadPrs())
   private listBody: HTMLElement | null = null
   /** Text in the "open a PR" bar, kept across re-renders. */
   private linkText = ''
@@ -260,6 +262,7 @@ export class PanelApp {
     this.loading = true
     this.error = null
     this.renderList()
+    void this.account.load(repo)
     try {
       const { prs } = await request(
         'pr.list',
@@ -553,7 +556,7 @@ export class PanelApp {
           : null
       ),
       this.openBar(),
-      h('div', { class: 'row' }, this.repoSelect(), h('button', { class: 'icon-btn', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.loadContext(true, true) }, icon('refresh', 14)), this.themeBtn),
+      h('div', { class: 'row' }, this.repoSelect(), this.account.el, h('button', { class: 'icon-btn', title: t('common.refresh'), 'aria-label': t('common.refresh'), onClick: () => void this.loadContext(true, true) }, icon('refresh', 14)), this.themeBtn),
       this.customOpen || !this.prefs.repo
         ? h('div', { class: 'row' }, custom, h('button', { class: 'btn btn-sm', onClick: go }, t('panel.go')))
         : null,
@@ -687,9 +690,7 @@ export class PanelApp {
       'div',
       { class: 'list-foot' },
       h('span', null, t('panel.openIn')),
-      h('div', { class: 'seg' }, seg('tab', t('panel.openInTabSeg'), t('panel.openInTabSegTitle')), seg('inline', t('panel.openInPanelSeg'), t('panel.openInPanelSegTitle'))),
-      h('span', { class: 'grow' }),
-      this.ctx?.viewer ? h('span', { class: 'ellipsis', title: t('panel.ghAccount') }, `@${this.ctx.viewer}`) : null
+      h('div', { class: 'seg' }, seg('tab', t('panel.openInTabSeg'), t('panel.openInTabSegTitle')), seg('inline', t('panel.openInPanelSeg'), t('panel.openInPanelSegTitle')))
     )
   }
 }
