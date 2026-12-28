@@ -220,7 +220,7 @@ Orca shows what the plugin can access and asks you to approve it. Then open the 
 
 ### Several GitHub accounts
 
-Sign in to each account once with `gh auth login`. For each repository, the plugin tries the active account first and then the others, and uses the first that can see it. The panel's footer shows which one. Your active `gh` account never changes. This needs a `gh` whose `gh auth status` supports `--json`; an older one keeps using the active account. The agent chat's own `gh` commands also use the active account.
+Sign in to each account once with `gh auth login`. For each repository, the plugin tries the active account first and then the others, and uses the first that can see it. The panel shows which one next to the repository, and each PR shows it next to the review and merge buttons. Hover the name to pick another one for that repository; the plugin remembers it. Your active `gh` account never changes. This needs a `gh` whose `gh auth status` supports `--json`; an older one keeps using the active account. The agent chat's own `gh` commands also use the active account.
 
 ### GitLab
 

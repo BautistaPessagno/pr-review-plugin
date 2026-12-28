@@ -298,6 +298,7 @@ test('a repo only another gh login sees is read, and commented on, as that login
   const w = worker([
     [/^gh auth status --hostname github\.com --json hosts$/, JSON.stringify({ hosts: { 'github.com': [{ login: 'work', active: true, state: 'success' }, { login: 'erin', active: false, state: 'success' }] } })],
     [/^gh auth token --hostname github\.com --user erin$/, 'token-erin\n'],
+    [/^gh auth token --hostname github\.com --user work$/, 'token-work\n'],
     [/^gh api --hostname github\.com repos\/octo\/demo --jq \.full_name$/, asErin('octo/demo\n')],
     [/^gh pr list --repo octo\/demo /, asErin(LIST_JSON)],
     [/^gh pr comment 7 --repo octo\/demo /, asErin('https://github.com/octo/demo/pull/7#issuecomment-1\n')]
@@ -305,8 +306,16 @@ test('a repo only another gh login sees is read, and commented on, as that login
   const mounted = await w.mount()
   const list = await mounted.request('pr.list', { repo: REPO, state: 'open' })
   assert.equal(list.prs[0].number, 7)
-  assert.equal(list.viewer, 'erin')
+  assert.deepEqual(await mounted.request('repo.account', { repo: REPO }), { login: 'erin', logins: ['work', 'erin'], chosen: null })
   await mounted.request('pr.comment', { repo: REPO, number: 7, body: 'hi' })
+  // Picking a login reads the repo again as that one, and is kept.
+  await mounted.request('repo.setAccount', { repo: REPO, login: 'work' })
+  assert.deepEqual(await mounted.request('repo.account', { repo: REPO }), { login: 'work', logins: ['work', 'erin'], chosen: 'work' })
+  await assert.rejects(mounted.request('pr.list', { repo: REPO, state: 'open' }))
+  assert.deepEqual(mounted.posts.filter((p) => p.event === 'account.changed').map((p) => p.payload), [{ repo: REPO }])
+  await assert.rejects(mounted.request('repo.setAccount', { repo: REPO, login: 'nobody' }), hasCode('invalid_params'))
+  await mounted.request('repo.setAccount', { repo: REPO, login: null })
+  assert.equal((await mounted.request('pr.list', { repo: REPO, state: 'open' })).prs[0].number, 7)
   await mounted.deactivate()
 })
 

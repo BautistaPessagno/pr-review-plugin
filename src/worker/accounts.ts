@@ -19,6 +19,8 @@ export interface GhAccount {
 export interface GhAccountsDeps {
   run: Runner
   gh: () => Promise<string>
+  /** The login the user picked for a repository; it wins while it is signed in. */
+  chosen?: (ref: RepoRef) => Promise<string | null>
   now?: () => number
 }
 
@@ -35,7 +37,7 @@ export class GhAccounts {
     this.deps = deps
   }
 
-  /** The login to use for a repository, or null for the active one. Never rejects. */
+  /** The login to use for a repository, or null to leave it to `gh`. Never rejects. */
   forRepo(ref: RepoRef): Promise<GhAccount | null> {
     const now = (this.deps.now ?? Date.now)()
     const key = repoSlug(ref).toLowerCase()
@@ -50,16 +52,26 @@ export class GhAccounts {
     return account
   }
 
-  /** The environment that makes `gh` use the repository's login; undefined for the active one. */
+  /** Asks again next time: another login was picked. */
+  forget(ref: RepoRef): void {
+    this.cache.delete(repoSlug(ref).toLowerCase())
+  }
+
+  /** The host's logins, the active one first. */
+  async names(host: string): Promise<string[]> {
+    const { active, others } = await this.logins(host)
+    return [...(active ? [active] : []), ...others]
+  }
+
+  /** The environment that makes `gh` use the repository's login; undefined to leave it to `gh`. */
   async env(ref: RepoRef): Promise<Record<string, string> | undefined> {
     const account = await this.forRepo(ref)
     return account ? tokenEnv(ref.host, account.token) : undefined
   }
 
-  /** The working logins of a host besides the active one, with their tokens. */
-  async others(host: string): Promise<GhAccount[]> {
-    const logins = await this.otherLogins(host)
-    const accounts = await Promise.all(logins.map((login) => this.account(host, login).catch(() => null)))
+  /** The working logins of a host with their tokens, the active one first. */
+  async all(host: string): Promise<GhAccount[]> {
+    const accounts = await Promise.all((await this.names(host)).map((login) => this.account(host, login).catch(() => null)))
     return accounts.filter((a): a is GhAccount => a !== null)
   }
 
@@ -68,12 +80,13 @@ export class GhAccounts {
     return stdout.trim()
   }
 
-  private async otherLogins(host: string): Promise<string[]> {
+  private async logins(host: string): Promise<{ active: string | undefined; others: string[] }> {
     const out = await this.gh(['auth', 'status', '--hostname', host, '--json', 'hosts'])
     const { hosts } = JSON.parse(out) as { hosts?: Record<string, { login?: string; active?: boolean; state?: string }[]> }
     const rows = hosts?.[host] ?? []
     const active = rows.find((r) => r.active)?.login
-    return [...new Set(rows.filter((r) => r.state === 'success' && r.login && r.login !== active).map((r) => r.login as string))]
+    const others = [...new Set(rows.filter((r) => r.state === 'success' && r.login && r.login !== active).map((r) => r.login as string))]
+    return { active, others }
   }
 
   private async account(host: string, login: string): Promise<GhAccount> {
@@ -94,9 +107,12 @@ export class GhAccounts {
 
   /** Rejects when no login is known to see the repository. */
   private async find(ref: RepoRef): Promise<GhAccount | null> {
-    const logins = await this.otherLogins(ref.host)
-    if (!logins.length || (await this.sees(ref))) return null
-    for (const login of logins) {
+    const { active, others } = await this.logins(ref.host)
+    const chosen = await this.deps.chosen?.(ref)
+    if (chosen && (chosen === active || others.includes(chosen))) return this.account(ref.host, chosen)
+    // By name, not as "the active one": `gh auth switch` may change that while the answer is kept.
+    if (!others.length || (await this.sees(ref))) return active ? await this.account(ref.host, active).catch(() => null) : null
+    for (const login of others) {
       const account = await this.account(ref.host, login).catch(() => null)
       if (account && (await this.sees(ref, tokenEnv(ref.host, account.token)).catch(() => false))) return account
     }

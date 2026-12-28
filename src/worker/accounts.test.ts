@@ -6,7 +6,7 @@ import type { RunOptions } from './exec.ts'
 const REF = { host: 'github.com', owner: 'acme', repo: 'secret' }
 
 /** A `gh` with these logins (the first is active); `sees` says which of them reach the repo. */
-function fakeGh(logins: string[], sees: string[], options: { probeError?: string; host?: string } = {}) {
+function fakeGh(logins: string[], sees: string[], options: { probeError?: string; host?: string; chosen?: string } = {}) {
   const host = options.host ?? 'github.com'
   const state = { logins, sees, now: 0, calls: [] as string[] }
   const run = async (_file: string, args: readonly string[], opts: RunOptions = {}) => {
@@ -26,19 +26,35 @@ function fakeGh(logins: string[], sees: string[], options: { probeError?: string
     }
     throw new Error(`unexpected command: ${line}`)
   }
-  return { state, accounts: new GhAccounts({ run, gh: async () => 'gh', now: () => state.now }) }
+  return { state, accounts: new GhAccounts({ run, gh: async () => 'gh', chosen: async () => options.chosen ?? null, now: () => state.now }) }
 }
 
 test('one login: never probes', async () => {
   const { state, accounts } = fakeGh(['work'], [])
-  assert.equal(await accounts.forRepo(REF), null)
+  assert.equal((await accounts.forRepo(REF))?.login, 'work')
   assert.deepEqual(state.calls, ['status'])
 })
 
 test('the active login wins when it sees the repository', async () => {
   const { state, accounts } = fakeGh(['work', 'personal'], ['work', 'personal'])
-  assert.equal(await accounts.env(REF), undefined)
+  assert.deepEqual(await accounts.env(REF), { GH_TOKEN: 'token-work' })
   assert.deepEqual(state.calls, ['status', 'probe work'])
+})
+
+test('`gh auth switch` does not change the login a repository keeps', async () => {
+  const { state, accounts } = fakeGh(['work', 'personal'], ['work'])
+  await accounts.forRepo(REF)
+  state.logins = ['personal', 'work']
+  assert.deepEqual(await accounts.env(REF), { GH_TOKEN: 'token-work' })
+  assert.deepEqual((await accounts.all('github.com')).map((a) => a.login), ['personal', 'work'])
+})
+
+test('a picked login wins, even over the active one, while it is signed in', async () => {
+  const { state, accounts } = fakeGh(['work', 'personal'], ['work', 'personal'], { chosen: 'personal' })
+  assert.equal((await accounts.forRepo(REF))?.login, 'personal')
+  state.logins = ['work', 'client']
+  accounts.forget(REF)
+  assert.equal((await accounts.forRepo(REF))?.login, 'work')
 })
 
 test('else the first other login that sees it, shared and kept for a while', async () => {
