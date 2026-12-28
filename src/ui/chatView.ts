@@ -1,11 +1,11 @@
 // The agent chat beside a PR. Text streams in as `chat.delta` posts from the worker; a status
 // heartbeat fills any gap (and keeps the worker alive) while a reply runs. Context travels as
 // removable chips (a file, or lines picked in the diff); typing `@` offers the PR's files.
-import type { AgentChoice, AgentId, AgentStamp, AgentWorkspace, BatchPr, ChatAttachment, ChatHistory, ChatMessage, ChatUpload } from '../protocol.ts'
+import type { AgentDelivery, AgentId, AgentInfo, AgentStamp, BatchPr, ChatAttachment, ChatHistory, ChatMessage, ChatUpload, HandoffWorkspace, RunningAgent } from '../protocol.ts'
 import { attachmentLabel, attachmentShortLabel, isUpload, toUpload, uploadName, uploadWeight, UPLOAD_MAX_FILES, UPLOAD_TOTAL_MAX } from '../shared/attach.ts'
 import { dateLocale, t, tn } from '../shared/i18n.ts'
 import { batchChatKey, chatKey } from '../shared/keys.ts'
-import { autosize, fileIcon, h, icon, relTime, replace, scrollWithin } from './dom.ts'
+import { autosize, debounce, fileIcon, h, icon, relTime, replace, scrollWithin, submitHint, submitOnModEnter } from './dom.ts'
 import { copyText, errorText, request, RequestError, toast } from './bridge.ts'
 import { AgentBar, agentGlyph } from './agentBar.ts'
 import { ChatModeStore, StickyScroll, type ModeStorage } from './chatModel.ts'
@@ -56,9 +56,8 @@ export interface ChatHost {
   files(): ChatFile[]
   /** Offers "Use as comment" under answers (a single PR only). */
   useAsComment?: (text: string) => void
-  /** Starts a full agent in the PR's workspace; answers once it started (or failed). */
-  launchAgent(instructions: string, agent: AgentChoice | null): Promise<boolean>
-  agentWorkspace(): Promise<AgentWorkspace | null>
+  /** Hands the PR off to a full agent in one of its workspaces (a single PR only). */
+  handoff?: HandoffHost
   close?: () => void
   /** A group of PRs (the Batch Hub) instead of one: its own history, prompts and @ PRs. */
   batch?: { id: string; prs(): BatchPr[] }
@@ -85,9 +84,6 @@ function quickPrompts(): QuickPrompt[] {
   ]
 }
 
-const DEFAULT_LAUNCH =
-  'Address the review feedback on this PR. Summarize what you plan to change before editing, then make the changes and run the relevant tests.'
-
 /** The worker accepts at most this many attachments per message. */
 const MAX_ATTACHMENTS = 12
 
@@ -111,8 +107,7 @@ export class ChatView {
   /** The live steps list is open (the user can fold it while the agent works). */
   private stepsOpen = true
   private attachments: ChatAttachment[] = []
-  private workspace: AgentWorkspace | null = null
-  private launchOpen = false
+  private closeHandoff: (() => void) | null = null
   private list: HTMLElement
   /** Follows new text only while the reader is at the bottom. */
   private sticky: StickyScroll
@@ -141,7 +136,6 @@ export class ChatView {
   /** "Send all now" while a turn runs: stop it, then send the queue as one message. */
   private sendAllPending = false
   private readonly placeholder: string
-  private launchWho: HTMLElement | null = null
   private filePicker: HTMLInputElement
   /** Full images by thumbnail, so a thumbnail in a sent message opens large in this session. */
   private readonly fullImages = new Map<string, string>()
@@ -240,7 +234,7 @@ export class ChatView {
     this.modeMenu.onDone = () => this.focus()
     const offMode = chatModes().onChange((mode) => this.modeMenu.set(mode))
     this.subs.push({ dispose: offMode }, this.modeMenu, { dispose: this.queue.onChange(() => this.renderQueue()) })
-    this.bar.onChange = () => this.paintLaunchWho()
+    this.bar.onChange = () => this.renderHead()
     this.bar.onPicked = () => this.focus()
     this.renderHead()
     this.renderFoot()
@@ -309,16 +303,10 @@ export class ChatView {
       this.loaded = true
       this.list.replaceChildren(h('div', { class: 'error-box' }, t('chat.loadFailed', { error: errorText(error) })))
     }
-    this.host
-      .agentWorkspace()
-      .then((ws) => {
-        this.workspace = ws
-        this.renderHead()
-      })
-      .catch(() => undefined)
   }
 
   dispose(): void {
+    this.closeHandoff?.()
     this.bar.dispose()
     for (const s of this.subs) s.dispose()
     this.subs = []
@@ -433,26 +421,13 @@ export class ChatView {
   // ------------------------------------------------------------------ head & list
 
   private renderHead(): void {
-    const ws = this.workspace
+    const agent = this.bar.choice()?.agent
     replace(
       this.head,
-      h('span', { class: 'chat-title' }, h('span', { class: 'agent-mark' }, icon('agent', 12)), t('pr.agent')),
+      h('span', { class: 'chat-title' }, agent ? agentGlyph(agent, 14) : icon('chat', 14), t('pr.agent')),
       h('span', { class: 'grow' }),
-      ws
-        ? h(
-            'button',
-            {
-              class: `btn btn-xs${this.launchOpen ? ' btn-primary' : ' btn-ghost'}`,
-              title: t(ws.onHeadBranch ? 'chat.launchTitle' : 'chat.launchTitleOffBranch', { workspace: ws.name }),
-              onClick: () => {
-                this.launchOpen = !this.launchOpen
-                this.renderHead()
-                this.renderList()
-              }
-            },
-            icon('rocket', 12),
-            t('chat.launchButton')
-          )
+      this.host.handoff
+        ? h('button', { class: 'btn btn-xs btn-ghost', title: t('ho.buttonTitle'), 'aria-haspopup': 'dialog', onClick: () => this.openHandoff() }, icon('chat-plus', 12), t('ho.button'))
         : null,
       h(
         'button',
@@ -471,86 +446,21 @@ export class ChatView {
     )
   }
 
-  private launchBox(): HTMLElement {
-    const ws = this.workspace
-    const lastAnswer = [...this.messages].reverse().find((m) => m.role === 'assistant' && m.status !== 'error')
-    const ta = h('textarea', { class: 'textarea', rows: 4, value: DEFAULT_LAUNCH }) as HTMLTextAreaElement
-    autosize(ta, 240)
-    const go = h(
-      'button',
-      {
-        class: 'btn btn-primary btn-sm',
-        onClick: async () => {
-          go.disabled = true
-          const ok = await this.host.launchAgent(ta.value.trim() || DEFAULT_LAUNCH, this.bar.choice())
-          go.disabled = false
-          if (ok) {
-            this.launchOpen = false
-            this.renderHead()
-            this.renderList()
-          }
-        }
-      },
-      icon('rocket', 13),
-      t('chat.launch')
-    )
-    this.launchWho = h('div', { class: 'launch-who' })
-    this.paintLaunchWho()
-    return h(
-      'div',
-      { class: 'launch-box' },
-      h(
-        'div',
-        { class: 'small' },
-        t('chat.launchIntro'),
-        h('b', null, ws?.name ?? t('chat.theWorkspace')),
-        ws?.branch ? h('span', { class: 'branch', style: 'margin-left:4px' }, ws.branch) : null,
-        ws && !ws.onHeadBranch ? h('div', { class: 'xs c-yellow' }, t('chat.offBranch')) : null
-      ),
-      this.launchWho,
-      ta,
-      h(
-        'div',
-        { class: 'composer-foot' },
-        lastAnswer
-          ? h(
-              'button',
-              {
-                class: 'btn btn-sm btn-ghost grow',
-                style: 'justify-content:flex-start',
-                title: t('chat.includeAnswerTitle'),
-                onClick: () => {
-                  ta.value = `${ta.value.trim()}\n\nContext from the PR review chat:\n${lastAnswer.text}`
-                  ta.dispatchEvent(new Event('input'))
-                }
-              },
-              icon('plus', 12),
-              t('chat.includeAnswer')
-            )
-          : h('span', { class: 'grow' }),
-        h('button', { class: 'btn btn-sm btn-ghost', onClick: () => { this.launchOpen = false; this.renderHead(); this.renderList() } }, t('common.cancel')),
-        go
-      )
-    )
-  }
-
-  /** Which agent the launch box starts: the one picked in the chat bar. */
-  private paintLaunchWho(): void {
-    const el = this.launchWho
-    if (!el) return
-    const choice = this.bar.choice()
-    if (!choice) {
-      replace(el, h('span', { class: 'xs muted' }, t('chat.orcaAgent')))
-      return
-    }
-    replace(
-      el,
-      agentGlyph(choice.agent, 13),
-      h('span', { class: 'small' }, this.bar.agentLabel(choice.agent)),
-      choice.model || choice.effort
-        ? h('span', { class: 'xs muted', title: t('chat.orcaConfigTitle') }, t('chat.orcaConfig'))
-        : null
-    )
+  private openHandoff(): void {
+    if (!this.host.handoff) return
+    const answer = [...this.messages].reverse().find((m) => m.role === 'assistant' && m.status !== 'error' && m.text.trim())
+    this.closeHandoff = openHandoff(this.host.handoff, {
+      repo: this.host.repo,
+      agents: this.bar.available(),
+      agent: this.bar.choice()?.agent ?? null,
+      attachments: this.attachments,
+      answer: answer ? { text: answer.text, by: answer.by?.label ?? null } : null,
+      // Like Orca's notes: what was sent leaves the message box.
+      onStarted: ({ attachments }) => {
+        this.attachments = this.attachments.filter((a) => !attachments.includes(a))
+        this.renderChips()
+      }
+    })
   }
 
   private byEl(by: AgentStamp | null | undefined, label?: string | null): HTMLElement | null {
@@ -642,7 +552,6 @@ export class ChatView {
 
   private renderList(): void {
     const items: HTMLElement[] = []
-    if (this.launchOpen && this.workspace) items.push(this.launchBox())
     if (!this.loaded) {
       items.push(h('div', { class: 'activity' }, h('span', { class: 'spinner' }), t('chat.loadingConversation')))
     } else if (this.messages.length === 0 && !this.run) {
@@ -650,7 +559,7 @@ export class ChatView {
         h(
           'div',
           { class: 'chat-empty' },
-          h('div', { class: 'agent-mark lg' }, icon('agent', 18)),
+          h('div', { class: 'chat-empty-ico' }, icon('chat', 22)),
           h('div', { class: 'chat-empty-title' }, this.host.emptyTitle?.() ?? t('chat.emptyTitle')),
           h('div', { class: 'small muted' }, this.host.emptyBody?.() ?? t('chat.emptyBody')),
           h('div', { class: 'chips', style: 'justify-content:center;margin-top:14px' }, this.prompts().map((q) => this.chip(q.label, q.prompt))),
@@ -712,7 +621,7 @@ export class ChatView {
   }
 
   private chip(label: string, prompt: string): HTMLElement {
-    return h('button', { class: 'chip', disabled: Boolean(this.run), onClick: () => this.ask(prompt) }, icon('sparkle', 11, 'c-purple'), label)
+    return h('button', { class: 'chip', disabled: Boolean(this.run), onClick: () => this.ask(prompt) }, icon('sparkle', 12, 'muted'), label)
   }
 
   // ------------------------------------------------------------------ composer
@@ -1282,4 +1191,502 @@ export class ChatView {
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = null
   }
+}
+
+// ------------------------------------------------------------------ hand off to agent
+
+// "Hand off to agent": gives this PR to a full agent in one of its workspaces, a new one or one
+// that is already open. Laid out like Orca's own hand-off dialog (agent, context, start) and its
+// send menus (open agents with their state), plus the workspace and its branch.
+
+const HANDOFF_INSTRUCTIONS =
+  'Address the review feedback on this PR. Summarize what you plan to change before editing, then make the changes and run the relevant tests.'
+
+export interface HandoffPr {
+  number: number
+  title: string
+  headRefName: string
+}
+
+export interface HandoffRequest {
+  workspaceId: string
+  /** Null: no agent CLI was found here, so Orca starts the one in the plugin's settings. */
+  agent: AgentId | null
+  instructions: string
+  attachments: ChatAttachment[]
+  answer?: string
+}
+
+export interface HandoffTargets {
+  workspaces: HandoffWorkspace[]
+  running: RunningAgent[] | null
+  canSend: boolean
+}
+
+export interface HandoffHost {
+  /** The PR, the local workspaces of its repository, best first, and the agents open in them. */
+  load(): Promise<{ pr: HandoffPr } & HandoffTargets>
+  /** Starts the agent; rejects when it could not. */
+  start(request: HandoffRequest): Promise<void>
+  /** The exact text a running agent would get. */
+  message(to: RunningAgent, request: HandoffRequest): Promise<string>
+  /** Sends it, and says what Orca answered. Rejects when the agent can't take it now. */
+  send(to: RunningAgent, request: HandoffRequest): Promise<AgentDelivery>
+  /** Shows a running agent. */
+  go(to: RunningAgent): void
+}
+
+export interface HandoffContext {
+  repo: string
+  agents: AgentInfo[]
+  agent: AgentId | null
+  attachments: ChatAttachment[]
+  /** The chat's last answer, and who wrote it. */
+  answer: { text: string; by: string | null } | null
+  onStarted: (request: HandoffRequest) => void
+}
+
+/** What happens to the workspace's branch, said before anything starts. */
+export function branchNote(ws: HandoffWorkspace, head: string): { tone: 'ok' | 'info' | 'warn'; text: string } {
+  if (ws.onHeadBranch) return { tone: 'ok', text: t('ho.onBranch', { head }) }
+  const branch = ws.branch ?? t('ho.noBranch')
+  if (ws.changes) return { tone: 'warn', text: tn(ws.changes, 'ho.dirtyOne', 'ho.dirtyOther', { branch, head }) }
+  return { tone: 'info', text: t(ws.changes === 0 ? 'ho.clean' : 'ho.unknown', { branch, head }) }
+}
+
+/** How a message reaches a running agent, said before it is sent. */
+export function deliveryNote(agent: Pick<RunningAgent, 'kind' | 'state' | 'label'>, canSend: boolean): string {
+  if (!canSend) return t('ho.copyHow')
+  const busy = agent.state === 'working'
+  if (agent.kind === 'chat') return t(busy ? 'ho.chatBusy' : 'ho.chatIdle', { agent: agent.label })
+  return t(busy ? 'ho.mailBusy' : 'ho.mailIdle', { agent: agent.label })
+}
+
+const STATE_LABEL = { idle: 'ho.idle', working: 'ho.working', waiting: 'ho.waiting' } as const
+
+let fieldSeq = 0
+
+function field(label: string, control: HTMLElement, ...rest: (HTMLElement | null)[]): HTMLElement {
+  control.id = `ho-field-${++fieldSeq}`
+  const name = h('label', { for: control.id }, label)
+  // Like a native select, a click on the label gives the focus and opens nothing.
+  if (control.matches('button'))
+    name.addEventListener('click', (e) => {
+      e.preventDefault()
+      control.focus()
+    })
+  return h('div', { class: 'ho-field' }, name, control, ...rest)
+}
+
+export interface DropdownOption {
+  value: string
+  label: string
+  /** A second, quiet line in the list. */
+  detail?: string
+  /** Quiet text beside the label in the closed field. */
+  aside?: string
+  glyph: () => HTMLElement | SVGSVGElement
+}
+
+/** The option typed letters lead to, or -1. One letter, repeated or not, walks the options that
+ *  start with it; more letters look for the whole text, from the current option on. */
+export function typeAhead(labels: string[], current: number, typed: string): number {
+  const text = typed.toLowerCase()
+  const same = [...text].every((c) => c === text[0])
+  const find = same ? text.slice(0, 1) : text
+  for (let i = same ? 1 : 0; i <= labels.length; i++) {
+    const at = (Math.max(0, current) + i) % labels.length
+    if (find && labels[at].toLowerCase().startsWith(find)) return at
+  }
+  return -1
+}
+
+/** A select in Orca's style: the closed field and every row show the option's glyph and name. The
+ *  focus stays on the field. The list is a popover, so neither the dialog nor a small panel cuts it. */
+function dropdown(options: DropdownOption[], value: string, onChange: (value: string) => void): HTMLButtonElement {
+  const listId = `ho-list-${++fieldSeq}`
+  let current = Math.max(0, options.findIndex((o) => o.value === value))
+  let active = current
+  let list: HTMLElement | null = null
+  let typed = ''
+  let typedAt = 0
+
+  const button = h('button', { class: 'ho-select', type: 'button', role: 'combobox', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' })
+  const paint = () => {
+    const o = options[current]
+    button.title = [o.label, o.aside].filter(Boolean).join(' · ')
+    replace(button, o.glyph(), h('span', { class: 'ho-select-text' }, o.label, o.aside ? h('span', { class: 'ho-detail' }, ` · ${o.aside}`) : null), icon('chevron-down', 14, 'ho-chev'))
+  }
+  const setActive = (i: number, scroll = true) => {
+    active = i
+    if (!list) return
+    Array.from(list.children).forEach((el, j) => el.classList.toggle('active', j === i))
+    button.setAttribute('aria-activedescendant', `${listId}-${i}`)
+    if (scroll) scrollWithin(list, list.children[i] as HTMLElement)
+  }
+  /** Under the field, or over it when there is more room there. */
+  const place = () => {
+    if (!list) return
+    const at = button.getBoundingClientRect()
+    const below = innerHeight - at.bottom - 12
+    const above = at.top - 12
+    const up = Math.min(300, list.scrollHeight + 2) > below && above > below
+    list.style.maxHeight = `${Math.min(300, Math.max(up ? above : below, 60))}px`
+    list.style.width = `${at.width}px`
+    list.style.left = `${at.left}px`
+    list.style.top = `${up ? at.top - 4 - list.offsetHeight : at.bottom + 4}px`
+  }
+  const close = () => {
+    if (!list) return
+    list.remove()
+    list = null
+    button.setAttribute('aria-expanded', 'false')
+    button.removeAttribute('aria-controls')
+    button.removeAttribute('aria-activedescendant')
+    document.removeEventListener('mousedown', onOutside, true)
+    document.removeEventListener('scroll', place, true)
+    window.removeEventListener('resize', place)
+  }
+  const pick = (i: number) => {
+    close()
+    if (i === current) return
+    current = i
+    paint()
+    onChange(options[i].value)
+  }
+  const open = () => {
+    if (list) return
+    list = h(
+      'div',
+      { class: 'ho-agents ho-menu', id: listId, role: 'listbox', popover: 'manual', 'aria-label': button.labels?.[0]?.textContent, onMouseDown: (e: Event) => e.preventDefault() },
+      options.map((o, i) =>
+        h(
+          'div',
+          {
+            class: 'ho-agent',
+            id: `${listId}-${i}`,
+            role: 'option',
+            'aria-selected': String(i === current),
+            title: [o.label, o.detail].filter(Boolean).join('\n'),
+            onMouseMove: () => i !== active && setActive(i, false),
+            onClick: () => pick(i)
+          },
+          o.glyph(),
+          h('span', { class: 'ho-agent-text' }, h('span', { class: 'ho-agent-name' }, o.label), o.detail ? h('span', { class: 'ho-agent-detail' }, o.detail) : null),
+          icon('check', 14, 'ho-tick')
+        )
+      )
+    )
+    button.after(list)
+    list.showPopover()
+    button.setAttribute('aria-expanded', 'true')
+    button.setAttribute('aria-controls', listId)
+    place()
+    setActive(current)
+    document.addEventListener('mousedown', onOutside, true)
+    document.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+  }
+  const onOutside = (e: MouseEvent) => {
+    const target = e.target as Node
+    if (button.contains(target) || list?.contains(target)) return
+    close()
+    // The dialog closes on a click on its backdrop: this one was for the list.
+    if (target instanceof HTMLDialogElement) e.stopPropagation()
+  }
+  button.addEventListener('click', () => (list ? close() : open()))
+  button.addEventListener('blur', close)
+  button.addEventListener('keydown', (e: KeyboardEvent) => {
+    const { key } = e
+    if (key === 'Tab' || key === 'Shift') return
+    const typing = Date.now() - typedAt < 700
+    const letter = key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && (key !== ' ' || typing)
+    const last = options.length - 1
+    if (letter) {
+      typed = typing ? typed + key : key
+      typedAt = Date.now()
+      open()
+      const at = typeAhead(options.map((o) => o.label), active, typed)
+      if (at >= 0) setActive(at)
+    } else if (!list) {
+      if (e.metaKey || e.ctrlKey || !['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '].includes(key)) return
+      open()
+      if (key === 'Home' || key === 'End') setActive(key === 'Home' ? 0 : last)
+    } else if (key === 'Escape') close()
+    else if (key === 'Enter' || key === ' ') pick(active)
+    else if (key === 'ArrowDown') setActive(Math.min(last, active + 1))
+    else if (key === 'ArrowUp') setActive(Math.max(0, active - 1))
+    else if (key === 'Home') setActive(0)
+    else if (key === 'End') setActive(last)
+    else return
+    // Esc closes only the list, and Enter only picks: neither reaches the form.
+    e.preventDefault()
+    e.stopPropagation()
+  })
+  paint()
+  return button
+}
+
+/** A workspace in the list: its branch, and what matters about it before handing off. */
+export function workspaceOption(ws: HandoffWorkspace): DropdownOption {
+  const state = ws.onHeadBranch
+    ? t('ho.stateHead')
+    : ws.changes
+      ? tn(ws.changes, 'ho.stateDirtyOne', 'ho.stateDirtyOther')
+      : ws.changes === 0
+        ? t('ho.stateClean')
+        : t('ho.stateUnknown')
+  const branch = ws.branch ?? t('ho.noBranch')
+  const [name, tone] = ws.onHeadBranch ? ['branch', 'ok'] : ws.changes ? ['warning', 'warn'] : ['branch', 'info']
+  return {
+    value: ws.workspaceId,
+    label: ws.name,
+    detail: `${branch} · ${state}`,
+    ...(branch === ws.name ? {} : { aside: branch }),
+    glyph: () => icon(name, 14, `ho-ws ${tone}`)
+  }
+}
+
+/** Opens the dialog (native and modal: it holds the focus, closes on Esc and gives the focus
+ *  back). Returns a function that closes it. */
+export function openHandoff(host: HandoffHost, ctx: HandoffContext): () => void {
+  const body = h('div', { class: 'ho-body' }, h('div', { class: 'activity' }, h('span', { class: 'spinner sm' }), t('ho.loading')))
+  const meta = h('div', { class: 'ho-meta' }, ctx.repo)
+  const dialog = h('dialog', { class: 'ho', 'aria-label': t('ho.title') }, h('div', { class: 'ho-title' }, t('ho.title')), meta, body)
+  const cancel = (label = t('common.cancel')) => h('button', { class: 'btn', type: 'button', onClick: () => dialog.close() }, label)
+  dialog.addEventListener('close', () => dialog.remove())
+  // A click on the backdrop lands on the dialog itself.
+  dialog.addEventListener('mousedown', (e: MouseEvent) => {
+    if (e.target === dialog) dialog.close()
+  })
+  // The view's own shortcuts stay out of the form.
+  dialog.addEventListener('keydown', (e: KeyboardEvent) => e.stopPropagation())
+  document.body.append(dialog)
+  dialog.showModal()
+
+  const showForm = (pr: HandoffPr, targets: HandoffTargets) => {
+    const { workspaces } = targets
+    replace(meta, `${ctx.repo}#${pr.number} · ${pr.title}`)
+    meta.title = pr.title
+    if (workspaces.length === 0) {
+      replace(
+        body,
+        h('div', { class: 'ho-none' }, h('b', null, t('ho.noWorkspace', { repo: ctx.repo })), h('span', null, t('ho.noWorkspaceHow', { head: pr.headRefName }))),
+        h('div', { class: 'ho-foot' }, cancel(t('common.close')))
+      )
+      body.querySelector('button')?.focus()
+      return
+    }
+
+    let agent = ctx.agent
+    let ws = workspaces[0]
+    let { running, canSend } = targets
+    // Null: the chosen agent closed, so the user has to choose again.
+    let to: 'new' | RunningAgent | null = 'new'
+    const agentEl = agent
+      ? dropdown(ctx.agents.map((a) => ({ value: a.id, label: a.label, glyph: () => agentGlyph(a.id, 14) })), agent, (id) => {
+          agent = id as AgentId
+        })
+      : h('div', { class: 'ho-hint' }, t('ho.defaultAgent'))
+    const agentField = field(t('ho.agent'), agentEl, h('div', { class: 'ho-hint' }, t('ho.agentHint')))
+
+    const note = h('div', { class: 'ho-note', role: 'status' })
+    const paintNote = () => {
+      const { tone, text } = branchNote(to === 'new' || !to ? ws : to.workspace, pr.headRefName)
+      note.className = `ho-note ${tone}`
+      replace(note, icon(tone === 'ok' ? 'check' : tone === 'warn' ? 'warning' : 'branch', 13), h('span', null, text))
+    }
+    const workspaceEl = dropdown(workspaces.map(workspaceOption), ws.workspaceId, (id) => {
+      ws = workspaces.find((w) => w.workspaceId === id) ?? ws
+      paintNote()
+    })
+
+    const refs = ctx.attachments.filter((a) => !isUpload(a))
+    const check = (label: string, detail: string, title: string) => {
+      const input = h('input', { type: 'checkbox', checked: true })
+      return { input, el: h('label', { class: 'ho-check', title }, input, h('span', null, label), h('span', { class: 'ho-detail' }, detail)) }
+    }
+    const refsBox = refs.length ? check(tn(refs.length, 'ho.refsOne', 'ho.refsOther'), refs.map(attachmentShortLabel).join(', '), refs.map(attachmentLabel).join('\n')) : null
+    const answerBox = ctx.answer ? check(t('ho.answer'), ctx.answer.by ?? '', ctx.answer.text.slice(0, 600)) : null
+    const context = h(
+      'div',
+      { class: 'ho-field', role: 'group', 'aria-label': t('ho.context') },
+      h('div', { class: 'ho-label' }, t('ho.context')),
+      h(
+        'div',
+        { class: 'ho-context' },
+        h('div', { class: 'ho-check' }, icon('check', 13), h('span', null, t('ho.prContext')), h('span', { class: 'ho-detail' }, t('ho.prContextHow'))),
+        refsBox?.el,
+        answerBox?.el
+      ),
+      ctx.attachments.length > refs.length ? h('div', { class: 'ho-hint' }, t('ho.uploadsStay')) : null
+    )
+
+    const ta = h('textarea', { class: 'textarea', rows: 3, value: HANDOFF_INSTRUCTIONS })
+    autosize(ta, 200)
+    const error = h('div', { class: 'ho-error', role: 'alert' })
+    const go = h('button', { class: 'btn btn-primary', type: 'button' })
+    const compose = (): HandoffRequest => ({
+      workspaceId: ws.workspaceId,
+      agent,
+      instructions: ta.value.trim() || HANDOFF_INSTRUCTIONS,
+      attachments: refsBox?.input.checked ? refs : [],
+      ...(ctx.answer && answerBox?.input.checked ? { answer: ctx.answer.text } : {})
+    })
+
+    // The whole text a running agent would get, to read before sending it.
+    const text = h('pre', { class: 'ho-text', tabindex: 0, 'aria-label': t('ho.review') })
+    const review = h('details', { class: 'ho-review' }, h('summary', null, icon('chevron-right', 12), t('ho.review')), text)
+    let reviewSeq = 0
+    const paintReview = async () => {
+      if (!review.open || !to || to === 'new') return
+      const seq = ++reviewSeq
+      const shown = await host.message(to, compose()).catch((e) => errorText(e))
+      if (seq === reviewSeq) replace(text, shown)
+    }
+    review.addEventListener('toggle', () => void paintReview())
+    const paintReviewSoon = debounce(() => void paintReview(), 300)
+    body.addEventListener('input', paintReviewSoon)
+
+    const delivery = h('div', { class: 'ho-hint' })
+    const list = h('div', { class: 'ho-agents', role: 'radiogroup', 'aria-label': t('ho.sendTo') })
+    const group = `ho-to-${++fieldSeq}`
+    const row = (value: 'new' | RunningAgent, dot: string, glyph: HTMLElement | SVGSVGElement, name: string, detail: string, why = '') => {
+      const input = h('input', { type: 'radio', name: group, checked: to === value, disabled: Boolean(why) })
+      input.addEventListener('change', () => {
+        to = value
+        replace(error)
+        paint()
+      })
+      return h(
+        'label',
+        { class: `ho-agent${why ? ' off' : ''}`, title: why || name },
+        input,
+        h('span', { class: `ho-dot ${dot}`, 'aria-hidden': 'true' }),
+        glyph,
+        h('span', { class: 'ho-agent-text' }, h('span', { class: 'ho-agent-name' }, name), h('span', { class: 'ho-agent-detail' }, detail)),
+        icon('check', 14, 'ho-tick')
+      )
+    }
+    const paintList = () =>
+      replace(
+        list,
+        row('new', 'none', icon('plus', 14), t('ho.newAgent'), t('ho.newAgentHow')),
+        ...(running ?? []).map((a) =>
+          row(
+            a,
+            a.state,
+            a.agent ? agentGlyph(a.agent, 14) : icon('agent', 14),
+            a.title || a.label,
+            [
+              a.title ? a.label : '',
+              t(STATE_LABEL[a.state]),
+              a.workspace.branch && a.workspace.branch !== a.workspace.name ? `${a.workspace.name} · ${a.workspace.branch}` : a.workspace.name,
+              relTime(a.since)
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            a.state === 'waiting' ? t('ho.waitingWhy') : ''
+          )
+        ),
+        running?.length ? null : h('div', { class: 'ho-hint ho-agents-none' }, t(running ? 'ho.noAgents' : 'ho.agentsUnknown'))
+      )
+    /** Shows the fields of the chosen target. */
+    const paint = () => {
+      const isNew = to === 'new'
+      agentField.hidden = workspaceField.hidden = !isNew
+      delivery.hidden = review.hidden = isNew || !to
+      if (to && to !== 'new') replace(delivery, deliveryNote(to, canSend))
+      ;(isNew ? workspaceField : targetField).append(note)
+      note.hidden = !to
+      paintNote()
+      replace(go, t(isNew ? 'ho.start' : canSend ? 'ho.send' : 'ho.copyGo'), submitHint())
+      go.disabled = !to
+      void paintReview()
+    }
+    /** Reads the agents again, keeping the choice while it is still possible, and everything typed. */
+    const refresh = async () => {
+      const next = await host.load().catch(() => null)
+      if (!next || !dialog.open) return
+      ;({ running, canSend } = next)
+      const was = to
+      if (was && was !== 'new') to = running?.find((a) => a.kind === was.kind && a.id === was.id && a.workspace.workspaceId === was.workspace.workspaceId && a.state !== 'waiting') ?? null
+      paintList()
+      paint()
+    }
+    const goTo = (agent: RunningAgent) => h('button', { class: 'btn btn-sm', type: 'button', onClick: () => host.go(agent) }, t('ho.goToAgent'))
+
+    /** Hands off to a running agent. True once Orca took the message, or it was copied. */
+    const sendTo = async (agent: RunningAgent, request: HandoffRequest): Promise<boolean> => {
+      if (!canSend) {
+        const copied = await copyText(await host.message(agent, request))
+        if (!copied) {
+          review.open = true
+          replace(error, t('ho.copyFailed'))
+          return false
+        }
+        host.go(agent)
+        toast(t('ho.copied', { agent: agent.label }), 'success', undefined, 9000)
+        return true
+      }
+      const out = await host.send(agent, request)
+      if (out.status === 'unknown') {
+        replace(error, t('ho.sendUnknown', { note: out.note }), goTo(agent))
+        return false
+      }
+      if (out.status === 'failed') {
+        canSend = false
+        paint()
+        replace(error, t('ho.sendFailed', { note: out.note }))
+        return false
+      }
+      const said = t(out.status === 'queued' ? 'ho.sentQueued' : out.status === 'mail' ? 'ho.sentMail' : 'ho.sentAccepted', { agent: agent.label, workspace: agent.workspace.name })
+      toast(out.note ? `${said} ${out.note}` : said, 'success', { label: t('ho.goToAgent'), run: () => host.go(agent) }, 12_000)
+      return true
+    }
+    go.addEventListener('click', async () => {
+      const request = compose()
+      const target = to
+      if (!target) return
+      go.disabled = true
+      // The choice stays put while it is being sent.
+      list.inert = true
+      replace(error)
+      try {
+        if (target === 'new') await host.start(request)
+        else if (!(await sendTo(target, request))) return
+        dialog.close()
+        ctx.onStarted(request)
+      } catch (e) {
+        if (target !== 'new') await refresh()
+        replace(error, target === 'new' ? t('pr.launchFailed', { error: errorText(e) }) : t('ho.notSent', { error: errorText(e) }))
+      } finally {
+        list.inert = false
+        go.disabled = !to
+      }
+    })
+    submitOnModEnter(dialog, go)
+    const targetField = h('div', { class: 'ho-field' }, h('div', { class: 'ho-label' }, t('ho.sendTo')), list, delivery)
+    const workspaceField = field(t('ho.workspace'), workspaceEl)
+    paintList()
+    paint()
+    replace(
+      body,
+      targetField,
+      agentField,
+      workspaceField,
+      context,
+      field(t('ho.instructions'), ta),
+      review,
+      // Stays in sight while the form scrolls in a small panel.
+      h('div', { class: 'ho-end' }, error, h('div', { class: 'ho-foot' }, cancel(), go))
+    )
+    list.querySelector('input')?.focus()
+  }
+
+  host.load().then(
+    ({ pr, ...targets }) => dialog.open && showForm(pr, targets),
+    (e) => replace(body, h('div', { class: 'ho-error', role: 'alert' }, errorText(e)), h('div', { class: 'ho-foot' }, cancel(t('common.close'))))
+  )
+  return () => dialog.close()
 }

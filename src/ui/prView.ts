@@ -3,7 +3,6 @@
 // and the agent chat, which opens from anywhere and keeps its state while hidden. The right
 // pane also holds the Go to Definition peek, as a tab next to the agent.
 import type {
-  AgentChoice,
   ChatAttachment,
   ChecksSummary,
   DiffFileWire,
@@ -20,6 +19,7 @@ import type {
   ReviewEvent,
   Reviewer,
   ReviewThread,
+  RunningAgent,
   ThreadComment
 } from '../protocol.ts'
 import { prStatus, whoShort } from '../shared/approvals.ts'
@@ -28,9 +28,9 @@ import { askWhyPrompt, checkKey, checkLogAttachment, logSourceLabel } from './ch
 import { fileCategory, summarizeDiffCategories, type DiffStats, type FileCategory } from '../shared/fileCategory.ts'
 import { t, tn } from '../shared/i18n.ts'
 import { pendingKey, viewedKey } from '../shared/keys.ts'
-import { copyText, errorText, load, openExternal, request, save, themeButton, toast } from './bridge.ts'
+import { copyText, errorText, load, openExternal, request, type RequestError, save, themeButton, toast } from './bridge.ts'
 import { AddPrPop } from './addPrPop.ts'
-import { ChatView } from './chatView.ts'
+import { ChatView, type HandoffHost, type HandoffRequest } from './chatView.ts'
 import { DefinitionView } from './definitionView.ts'
 import type { BatchSwitcher } from './batchSwitcher.ts'
 import { categoryLabel, categoryShort, diffStat, filterChoices } from './diffStats.ts'
@@ -311,9 +311,7 @@ export class PrView {
       number: opts.number,
       files: () => (this.files.length ? this.files : (this.pr?.files ?? []).map((f) => ({ path: f.path, status: f.changeType.toLowerCase(), additions: f.additions, deletions: f.deletions }))),
       useAsComment: (text) => this.useAsComment(text),
-      launchAgent: (instructions, agent) => this.launchAgent(instructions, agent),
-      agentWorkspace: async () =>
-        (await request('pr.agentWorkspace', { repo: opts.repo, headRefName: this.pr?.headRefName })).workspace,
+      handoff: this.handoff,
       close: () => this.toggleChat(false),
       onAgentEdited: () => void this.afterAgentEdit()
     })
@@ -913,18 +911,34 @@ export class PrView {
     toast(t('pr.answerToComposer'), 'success', undefined, 2000)
   }
 
-  private async launchAgent(instructions: string, agent: AgentChoice | null): Promise<boolean> {
-    try {
-      const out = await request('pr.launchAgent', { repo: this.opts.repo, number: this.opts.number, instructions, ...(agent ? { agent } : {}) })
+  private readonly handoff: HandoffHost = {
+    load: async () => {
+      const { repo, number } = this.opts
+      const pr = this.pr ?? (await request('pr.get', { repo, number }))
+      return { pr, ...(await request('pr.agentWorkspaces', { repo, headRefName: pr.headRefName })) }
+    },
+    start: async ({ agent, ...rest }) => {
+      const { repo, number } = this.opts
+      const out = await request('pr.launchAgent', { repo, number, ...rest, ...(agent ? { agent: { agent, model: null, effort: null } } : {}) })
       toast(t('pr.agentLaunched', { agent: out.agentLabel, workspace: out.workspaceName }), 'success', {
         label: t('pr.goToTerminal'),
         run: () => void request('pr.focusTerminal', { terminalId: out.terminalId }).catch((e) => toast(errorText(e), 'error'))
       }, 9000)
-      return true
-    } catch (error) {
-      toast(t('pr.launchFailed', { error: errorText(error) }), 'error')
-      return false
-    }
+    },
+    message: async (to, content) => (await request('pr.handoffMessage', this.toAgent(to, content))).text,
+    send: (to, content) =>
+      request('pr.sendToAgent', { ...this.toAgent(to, content), id: to.id }, { timeoutMs: 90_000 }).catch((e: RequestError) => {
+        // The worker went quiet, maybe after sending: never claim that nothing was sent.
+        if (e.code === 'timeout' || e.code === 'unavailable') return { status: 'unknown' as const, note: e.message }
+        throw e
+      }),
+    go: (to) =>
+      void request('pr.goToAgent', { workspaceId: to.workspace.workspaceId, ...(to.kind === 'terminal' ? { terminalId: to.id } : {}) }).catch((e) => toast(errorText(e), 'error'))
+  }
+
+  private toAgent(to: RunningAgent, { instructions, attachments, answer }: HandoffRequest) {
+    const { repo, number } = this.opts
+    return { repo, number, workspaceId: to.workspace.workspaceId, kind: to.kind, instructions, attachments, ...(answer ? { answer } : {}) }
   }
 
   // ------------------------------------------------------------------ layout

@@ -397,6 +397,47 @@ export interface AgentWorkspace {
   onHeadBranch: boolean
 }
 
+/** A workspace a PR can be handed off to. */
+export interface HandoffWorkspace extends AgentWorkspace {
+  /** Uncommitted files, read only when it is on another branch (null: not read, or git failed). */
+  changes: number | null
+}
+
+/** An agent already open in one of the repo's local workspaces. */
+export interface RunningAgent {
+  /** What a message is addressed to: a terminal's handle, or a chat's Orca session. Empty when the
+   *  `orca` command can't be used, since only it names chats. */
+  id: string
+  kind: 'terminal' | 'chat'
+  /** Null: an agent the plugin has no logo for. */
+  agent: AgentId | null
+  label: string
+  title: string | null
+  /** `waiting`: it shows a question or a permission prompt, so nothing is sent to it. */
+  state: 'idle' | 'working' | 'waiting'
+  since: number
+  workspace: HandoffWorkspace
+}
+
+/** What goes along in a hand-off. */
+export interface HandoffContent {
+  instructions?: string
+  /** Files and lines picked in the diff (uploads are left out). */
+  attachments?: ChatAttachment[]
+  /** The chat's last answer. */
+  answer?: string
+}
+
+/** What Orca said about a message to a running agent. None of these means the agent read it. */
+export type AgentDelivery =
+  /** `queued`: behind the chat's current turn. `accepted`: the chat took it. `mail`: stored as
+   *  agent mail. `note`: what Orca added, such as why the mail is on hold. */
+  | { status: 'queued' | 'accepted' | 'mail'; note?: string }
+  /** No clear answer came back, so it may or may not have arrived. */
+  | { status: 'unknown'; note: string }
+  /** Nothing was sent. */
+  | { status: 'failed'; note: string }
+
 /** One row of the Batch Hub: the PR's summary, or why it did not load. */
 export interface BatchItem {
   /** `owner/repo` (or `host/owner/repo`). */
@@ -591,13 +632,37 @@ declare module 'orca' {
       output: { runId: string; key: string; message: ChatMessage; by: AgentStamp }
     }
     'batch.chatClear': { input: { id: string }; output: { ok: true } }
-    /** The local workspace an agent would run in for this PR, if any. */
-    'pr.agentWorkspace': {
-      input: { repo: string; headRefName?: string }
-      output: { workspace: AgentWorkspace | null }
+    /** The local workspaces of the PR's repository, best first (its head branch, then the focused one). */
+    'pr.agentWorkspaces': {
+      input: { repo: string; headRefName: string }
+      output: {
+        workspaces: HandoffWorkspace[]
+        /** Agents open in them, in the same order; null when Orca could not list them. */
+        running: RunningAgent[] | null
+        /** The `orca` command answers, so a message can be sent and not only copied. */
+        canSend: boolean
+      }
     }
+    /** The exact text a running agent would get, to review or copy. */
+    'pr.handoffMessage': {
+      input: HandoffContent & { repo: string; number: number; workspaceId: string; kind: RunningAgent['kind'] }
+      output: { text: string }
+    }
+    /** Sends that text to one running agent, after checking it again. */
+    'pr.sendToAgent': {
+      input: HandoffContent & { repo: string; number: number; workspaceId: string; kind: RunningAgent['kind']; id: string }
+      output: AgentDelivery
+    }
+    /** Shows a running agent: its terminal, or a chat's workspace. */
+    'pr.goToAgent': { input: { workspaceId: string; terminalId?: string }; output: { shown: boolean } }
     'pr.launchAgent': {
-      input: { repo: string; number: number; instructions?: string; agent?: AgentChoice }
+      input: HandoffContent & {
+        repo: string
+        number: number
+        /** One of `pr.agentWorkspaces` (default: the first). */
+        workspaceId?: string
+        agent?: AgentChoice
+      }
       output: { terminalId: string; workspaceId: string; workspaceName: string; agent: AgentId | null; agentLabel: string }
     }
     'pr.focusTerminal': { input: { terminalId: string }; output: { focused: boolean } }

@@ -857,8 +857,8 @@ test('media.fetchImage refuses other schemes and private addresses', async () =>
 test('pr.launchAgent starts the agent in the workspace on the PR branch', async () => {
   const w = worker([...PR_ROUTES, ...gitRoutes()], { host: workspaceHost() })
   const mounted = await w.mount()
-  const ws = await mounted.request('pr.agentWorkspace', { repo: REPO, headRefName: 'feat' })
-  assert.deepEqual(ws.workspace, { workspaceId: WS_ID, name: 'demo', branch: 'feat', onHeadBranch: true })
+  const ws = await mounted.request('pr.agentWorkspaces', { repo: REPO, headRefName: 'feat' })
+  assert.deepEqual(ws.workspaces, [{ workspaceId: WS_ID, name: 'demo', branch: 'feat', onHeadBranch: true, changes: null }])
   const out = await mounted.request('pr.launchAgent', { repo: REPO, number: 7, instructions: 'Fix the review comments' })
   assert.deepEqual(out, { terminalId: 'term-9', workspaceId: WS_ID, workspaceName: 'demo', agent: 'claude', agentLabel: 'Claude' })
   const launch = paramsOf(mounted.host, 'agent.launch')[0] as { workspaceId: string; agent: string; prompt: string }
@@ -877,6 +877,139 @@ test('pr.launchAgent starts the agent in the workspace on the PR branch', async 
   const second = paramsOf(mounted.host, 'agent.launch')[1] as Record<string, unknown>
   assert.equal(second.agent, 'antigravity')
   assert.deepEqual(Object.keys(second).sort(), ['agent', 'prompt', 'workspaceId'])
+  await mounted.deactivate()
+})
+
+/** One repo workspace with agents open in it, and a stand-in `orca` command. */
+function agentsWorker(agents: { terminalId: string | null; agent: string; state: string }[], chats: unknown[] | Error, sendReply: Reply = '', extra: [RegExp, Reply][] = []) {
+  const state = { agents, chats }
+  const host = workspaceHost({
+    'agents.list': () => ({ agents: state.agents.map((a, i) => ({ title: null, stateStartedAt: 100 - i, ...a })) }),
+    'terminal.focus': { focused: true },
+    'workspace.open': { opened: true }
+  })
+  const w = worker(
+    [
+      [/^orca agent list /, () => (state.chats instanceof Error ? state.chats : JSON.stringify({ ok: true, result: { agents: state.chats } }))],
+      [/^orca (agent|orchestration) send /, sendReply],
+      ...extra,
+      ...gitRoutes(),
+      ...PR_ROUTES
+    ],
+    { host, platform: 'darwin' }
+  )
+  const sent = () => w.runner.calls.filter((c) => path.basename(c.file) === 'orca' && c.args[1] === 'send')
+  return { w, state, sent }
+}
+const chatRow = (over: Record<string, unknown> = {}) => ({ orcaSessionId: 'chat-1', kind: 'chat', agent: 'codex', state: 'working', worktreeId: WS_ID, title: 'Fix the cache', updatedAt: 500, ...over })
+const AGENTS_OPEN = [
+  { terminalId: 'term_1', agent: 'claude', state: 'done' },
+  { terminalId: 'term_2', agent: 'gemini', state: 'blocked' },
+  { terminalId: null, agent: 'codex', state: 'working' }
+]
+
+test('pr.agentWorkspaces lists the agents open in the repo with their state', async () => {
+  const { w, state } = agentsWorker(AGENTS_OPEN, [chatRow(), chatRow({ orcaSessionId: 'elsewhere', worktreeId: 'repo-2::/Users/me/code/other' }), chatRow({ kind: 'terminal' })])
+  const mounted = await w.mount()
+  const out = await mounted.request('pr.agentWorkspaces', { repo: REPO, headRefName: 'feat' })
+  assert.equal(out.canSend, true)
+  assert.deepEqual(out.running?.map((a) => [a.kind, a.id, a.agent, a.state, a.workspace.workspaceId]), [
+    ['chat', 'orca_session_id:chat-1', 'codex', 'working', WS_ID],
+    ['terminal', 'term_1', 'claude', 'idle', WS_ID],
+    ['terminal', 'term_2', null, 'waiting', WS_ID]
+  ])
+  // Without the command the agents still show, but only to copy the message to.
+  state.chats = new Error('unknown command')
+  const copyOnly = await mounted.request('pr.agentWorkspaces', { repo: REPO, headRefName: 'feat' })
+  assert.equal(copyOnly.canSend, false)
+  assert.deepEqual(copyOnly.running?.map((a) => a.id), ['term_1', 'term_2', ''])
+  await mounted.deactivate()
+})
+
+test('pr.sendToAgent sends the reviewed text once, to the chosen agent only', async () => {
+  const { w, sent } = agentsWorker(AGENTS_OPEN, [chatRow()], (call) => JSON.stringify({ result: call.args[0] === 'agent' ? { receipt: { delivery: 'admitted_queued' } } : { messageId: 'msg_1' } }))
+  const mounted = await w.mount()
+  const to = { repo: REPO, number: 7, workspaceId: WS_ID, instructions: 'Fix it' }
+  const { text } = await mounted.request('pr.handoffMessage', { ...to, kind: 'terminal' })
+  assert.equal(sent().length, 0)
+  assert.deepEqual(await mounted.request('pr.sendToAgent', { ...to, kind: 'terminal', id: 'term_1' }), { status: 'mail' })
+  assert.deepEqual(sent().map((c) => [c.args[c.args.indexOf('--to') + 1], c.input]), [['term_1', text]])
+  assert.deepEqual(await mounted.request('pr.sendToAgent', { ...to, kind: 'chat', id: 'orca_session_id:chat-1' }), { status: 'queued' })
+  assert.equal(sent().length, 2)
+  await mounted.request('pr.goToAgent', { workspaceId: WS_ID, terminalId: 'term_1' })
+  await mounted.request('pr.goToAgent', { workspaceId: WS_ID })
+  assert.deepEqual(paramsOf(mounted.host, 'terminal.focus'), [{ terminalId: 'term_1' }])
+  assert.deepEqual(paramsOf(mounted.host, 'workspace.open'), [{ workspaceId: WS_ID }])
+  assert.deepEqual(paramsOf(mounted.host, 'agent.launch'), [])
+  await mounted.deactivate()
+})
+
+test('a hand-off uses the gh login picked for the repo, to a new agent and to a running one', async () => {
+  const { w, sent } = agentsWorker(AGENTS_OPEN, [], JSON.stringify({ messageId: 'msg_1' }), [
+    [/^gh auth status --hostname github\.com --json hosts$/, JSON.stringify({ hosts: { 'github.com': [{ login: 'work', active: true, state: 'success' }, { login: 'erin', active: false, state: 'success' }] } })],
+    [/^gh auth token --hostname github\.com --user erin$/, 'token-erin\n'],
+    [/^gh auth token --hostname github\.com --user work$/, 'token-work\n'],
+    [/^gh api --hostname github\.com repos\/octo\/demo --jq \.full_name$/, (call) => (call.env?.GH_TOKEN === 'token-erin' ? 'octo/demo\n' : new Error('gh failed: Not Found (HTTP 404)'))]
+  ])
+  const mounted = await w.mount()
+  await mounted.request('pr.launchAgent', { repo: REPO, number: 7 })
+  await mounted.request('pr.sendToAgent', { repo: REPO, number: 7, workspaceId: WS_ID, kind: 'terminal', id: 'term_1' })
+  const texts = [(paramsOf(mounted.host, 'agent.launch')[0] as { prompt: string }).prompt, sent()[0].input ?? '']
+  for (const text of texts) {
+    assert.ok(text.includes('--user erin)" gh pr view 7 --repo octo/demo'))
+    assert.ok(!text.includes('token-erin'))
+  }
+  await mounted.request('repo.setAccount', { repo: REPO, login: 'work' })
+  const { text } = await mounted.request('pr.handoffMessage', { repo: REPO, number: 7, workspaceId: WS_ID, kind: 'chat' })
+  assert.ok(text.includes('--user work)" gh pr view 7'))
+  await mounted.deactivate()
+})
+
+test('pr.sendToAgent checks the agent again and sends nothing when it closed or asks something', async () => {
+  const { w, state, sent } = agentsWorker(AGENTS_OPEN, [])
+  const mounted = await w.mount()
+  const to = { repo: REPO, number: 7, workspaceId: WS_ID, kind: 'terminal' as const, id: 'term_1' }
+  state.agents = [{ terminalId: 'term_1', agent: 'claude', state: 'waiting' }]
+  await assert.rejects(mounted.request('pr.sendToAgent', to), hasCode('not_permitted'))
+  state.agents = []
+  await assert.rejects(mounted.request('pr.sendToAgent', to), hasCode('not_found'))
+  await assert.rejects(mounted.request('pr.sendToAgent', { ...to, workspaceId: 'repo-1::/gone' }), hasCode('not_permitted'))
+  state.chats = new Error('too old')
+  assert.equal((await mounted.request('pr.sendToAgent', to)).status, 'failed')
+  assert.equal(sent().length, 0)
+  await mounted.deactivate()
+})
+
+test('pr.launchAgent hands off to the picked workspace and protects its uncommitted files', async () => {
+  const wip = '/Users/me/code/demo-wip'
+  const wipId = `repo-1::${wip}`
+  const row = (id: string, name: string, path: string, branch: string) => ({ id, kind: 'worktree', name, project: 'demo', projectId: 'p1', path, branch, hostId: 'local' })
+  const host = workspaceHost({
+    'workspace.list': { workspaces: [row(WS_ID, 'demo', WS_PATH, 'feat'), row(wipId, 'demo-wip', wip, 'wip')], truncated: false }
+  })
+  const w = worker(
+    [
+      ...PR_ROUTES,
+      ...gitRoutes(),
+      [/^git -C \/Users\/me\/code\/demo-wip remote get-url origin$/, 'git@github.com:octo/demo.git\n'],
+      [/^git -C \/Users\/me\/code\/demo-wip --no-optional-locks status --porcelain$/, ' M src/a.ts\n?? notes.md\n']
+    ],
+    { host }
+  )
+  const mounted = await w.mount()
+  const { workspaces } = await mounted.request('pr.agentWorkspaces', { repo: REPO, headRefName: 'feat' })
+  assert.deepEqual(workspaces.map((ws) => [ws.name, ws.onHeadBranch, ws.changes]), [['demo', true, null], ['demo-wip', false, 2]])
+
+  const out = await mounted.request('pr.launchAgent', { repo: REPO, number: 7, workspaceId: wipId, instructions: 'Go', answer: 'The last answer' })
+  assert.equal(out.workspaceId, wipId)
+  const launch = paramsOf(mounted.host, 'agent.launch')[0] as { workspaceId: string; prompt: string }
+  assert.equal(launch.workspaceId, wipId)
+  assert.ok(launch.prompt.includes('uncommitted changes (2 files). Do not switch branches'))
+  assert.ok(launch.prompt.includes('The last answer'))
+
+  // A workspace closed meanwhile never falls back to another one.
+  await assert.rejects(mounted.request('pr.launchAgent', { repo: REPO, number: 7, workspaceId: 'repo-1::/gone' }), hasCode('not_permitted'))
+  assert.equal(paramsOf(mounted.host, 'agent.launch').length, 1)
   await mounted.deactivate()
 })
 
@@ -1719,8 +1852,8 @@ test('openLocation "current" (the default) opens a copied link in the active wor
       ])
       assert.equal((await readPointer(otherDir, 'octo__demo__pr-7.pr-review.json')).repo, 'octo/demo')
       // The chat and Go to Definition still find the local checkout of octo/demo.
-      const agent = await mounted.request('pr.agentWorkspace', { repo: REPO, headRefName: 'feat' })
-      assert.equal(agent.workspace?.workspaceId, `repo-1::${dir}`)
+      const agent = await mounted.request('pr.agentWorkspaces', { repo: REPO, headRefName: 'feat' })
+      assert.equal(agent.workspaces[0]?.workspaceId, `repo-1::${dir}`)
       // A link pasted in the panel follows the setting too.
       const out = await mounted.request('pr.openEditor', { repo: REPO, number: 7, prefer: 'repo' })
       assert.equal(out.workspaceId, `repo-2::${otherDir}`)

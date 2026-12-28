@@ -58,7 +58,7 @@ export class ModeMenu {
       this.btn,
       modeIcon(this.mode),
       h('span', { class: 'mode-t' }, edit ? t('mode.edit') : t('mode.readOnly')),
-      icon('chevron-up', 11, 'mode-chev')
+      icon('chevron-down', 12, 'mode-chev')
     )
   }
 

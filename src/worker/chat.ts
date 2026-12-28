@@ -7,6 +7,7 @@ import { t } from '../shared/i18n.ts'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type {
   AgentChoice,
+  AgentDelivery,
   AgentId,
   AgentStamp,
   ChatAttachment,
@@ -15,11 +16,12 @@ import type {
   ChatMode,
   ChatRunStatus,
   DiffFileWire,
+  HandoffWorkspace,
   PrDetail
 } from '../protocol.ts'
 import { AGENTS, agentStampLabel, isAgentId, isChatMode, modelArgs, planTurn, prettyModel, type CatalogModel } from './agents.ts'
 import { modeRules, READ_ONLY_RULES, type Checkout } from './modes.ts'
-import type { Spawner, StreamingChild } from './exec.ts'
+import type { CommandError, Runner, Spawner, StreamingChild } from './exec.ts'
 import type { StreamEvent } from './streams.ts'
 import { buildBatchPrompt } from './batch.ts'
 import { saveImages, sweepUploads, uploadParts, uploadsRoot, type SavedImages } from './uploads.ts'
@@ -828,5 +830,195 @@ export class ChatManager {
     }
     // Keep the finished run a while so a late `chat.status` still finds its text.
     unref(setTimeout(() => this.runs.delete(run.runId), 60_000))
+  }
+}
+
+// ---------------------------------------------------------------- hand off to an agent
+
+// What an agent is told when a PR is handed off to it: the PR, the state of its workspace, the
+// context picked in the form and, last, the user's instructions. Pure (tests).
+
+/** Characters of the instructions, and of the answer, that go along. */
+const HANDOFF_MAX = 20_000
+
+export const HANDOFF_INSTRUCTIONS = 'Address the review feedback on this PR. Summarize what you plan to change before editing.'
+
+export interface Handoff {
+  slug: string
+  pr: Pick<PrDetail, 'number' | 'title' | 'url' | 'headRefName' | 'baseRefName'>
+  gitlab: boolean
+  /** The `gh` login to use, when several are signed in: the active one may not see the repo. */
+  account?: { login: string; host: string; variable: string } | null
+  target: Pick<HandoffWorkspace, 'branch' | 'onHeadBranch' | 'changes'>
+  instructions: string
+  attachments: ChatAttachment[]
+  answer: string
+  /** Set when it goes to an agent that is already open. */
+  running?: 'terminal' | 'chat'
+}
+
+/** A fence longer than any run of backticks in the text. */
+function fenced(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length))
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}\n${text}\n${fence}`
+}
+
+/** What to do about the branch. The plugin never switches it: the agent does, and only in a clean
+ *  workspace. */
+export function branchRule(target: Handoff['target'], head: string, checkout: string): string {
+  if (target.onHeadBranch) return 'This workspace is checked out on the PR head branch.'
+  const at = `This workspace is on branch ${target.branch ?? 'unknown'}, not the PR head branch ${head}`
+  if (target.changes) {
+    return `${at}, and it has uncommitted changes (${target.changes} files). Do not switch branches, stash, commit or discard them: stop and ask the user how to continue before changing anything.`
+  }
+  return `${at}. Before changing code, run \`git status\`: if there are uncommitted changes, do not switch branches, stash, commit or discard them; stop and ask the user. If it is clean, check out ${head} (for example \`${checkout}\`).`
+}
+
+export function handoffPrompt(handoff: Handoff): string {
+  const { slug, pr, gitlab, target } = handoff
+  const n = pr.number
+  // glab takes a project's URL for any host.
+  const project = pr.url.split('/-/')[0]
+  // The agent reads the token itself when it runs the command: the prompt never carries it.
+  const { account } = handoff
+  const as = !gitlab && account ? `${account.variable}="$(gh auth token --hostname ${account.host} --user ${account.login})" ` : ''
+  const cli = gitlab
+    ? { checkout: `glab mr checkout ${n}`, view: `glab mr view ${n} --repo ${project} --comments`, diff: `glab mr diff ${n} --repo ${project}` }
+    : { checkout: `${as}gh pr checkout ${n}`, view: `${as}gh pr view ${n} --repo ${slug} --comments`, diff: `${as}gh pr diff ${n} --repo ${slug}` }
+  const lines = [
+    ...(handoff.running
+      ? [
+          `The user sends you this pull request from the PR Review plugin. If you are in the middle of something, finish it first.${
+            handoff.running === 'terminal' ? ' Answer the user here, not by agent mail: the sender has no mailbox.' : ''
+          }`,
+          ''
+        ]
+      : []),
+    `You are working on ${gitlab ? 'GitLab merge request' : 'GitHub pull request'} ${slug}${gitlab ? '!' : '#'}${n}: "${pr.title}" (${pr.url}).`,
+    `Head branch: ${pr.headRefName} → base: ${pr.baseRefName}.`,
+    branchRule(target, pr.headRefName, cli.checkout),
+    `Read ${gitlab ? 'it' : 'the PR'} with \`${cli.view}\` and \`${cli.diff}\`.`,
+    ...(as ? [`Several gh accounts are signed in here, and this repository uses @${account?.login}. Start every gh command with \`${as.trim()}\`, as above. Do not run \`gh auth switch\` and never print the token.`] : []),
+    ''
+  ]
+  const refs = handoff.attachments.filter((a) => !isUpload(a))
+  if (refs.length > 0) {
+    lines.push('The user selected this in the diff:')
+    for (const a of refs) {
+      lines.push(`- ${attachmentLabel(a)}${a.kind === 'lines' ? (a.side === 'LEFT' ? ' (base side)' : ' (head side)') : ''}`)
+      if (a.code) lines.push(fenced(a.code))
+    }
+    lines.push('')
+  }
+  const answer = handoff.answer.trim().slice(0, HANDOFF_MAX)
+  if (answer) {
+    lines.push("The last answer in the PR's review chat, as reference (check it against the code):", fenced(answer), '')
+  }
+  lines.push(handoff.instructions.trim().slice(0, HANDOFF_MAX) || HANDOFF_INSTRUCTIONS)
+  return lines.join('\n')
+}
+
+// ---------------------------------------------------------------- messages to running agents
+
+// The only code that runs the `orca` command, and the only way a hand-off reaches an agent that is
+// already open. Orca's plugin API can't do it: `terminal.sendText` types over prompts and drafts,
+// and nothing reaches chats. To stop sending, make `chats` reject: the form then copies the message.
+//
+// It lists agents and sends to one of them, nothing else. Text always travels as one argument or on
+// stdin, never through a shell. The plugin's worker gets ORCA_USER_DATA_PATH, so the command talks
+// to the Orca that runs the plugin.
+
+/** Who agent mail is from. Without it Orca could guess a terminal and sign as another agent. */
+const MAIL_SENDER = 'pr-review-plugin'
+/** After these the message may have been accepted. */
+const UNKNOWN_OUTCOME = ['runtime_timeout', 'runtime_unavailable', 'operation_unknown']
+
+export interface OrcaChat {
+  /** `orca_session_id:…` */
+  id: string
+  agent: string | null
+  state: string
+  workspaceId: string
+  title: string | null
+  since: number
+}
+
+/** On Linux `orca` is GNOME's screen reader; Orca installs its command as `orca-ide`. */
+export function orcaCommand(platform: string): string {
+  return platform === 'linux' ? 'orca-ide' : 'orca'
+}
+
+function parseJson(text: string): Record<string, any> | null {
+  try {
+    const value = JSON.parse(text)
+    return value && typeof value === 'object' ? value : null
+  } catch {
+    return null
+  }
+}
+
+export class AgentMessenger {
+  private readonly run: Runner
+  private readonly orca: () => Promise<string>
+
+  constructor(deps: { run: Runner; orca: () => Promise<string> }) {
+    this.run = deps.run
+    this.orca = deps.orca
+  }
+
+  /** The open chats, all or one workspace's. Rejects when the command is missing, too old or fails. */
+  async chats(workspaceId?: string): Promise<OrcaChat[]> {
+    const args = ['agent', 'list', ...(workspaceId ? ['--worktree', `id:${workspaceId}`] : []), '--json']
+    const { stdout } = await this.run(await this.orca(), args, { timeoutMs: 6_000 })
+    const rows = parseJson(stdout)?.result?.agents
+    if (!Array.isArray(rows)) throw new Error('orca agent list: unexpected output')
+    return rows
+      .filter((r) => r?.kind === 'chat' && typeof r.orcaSessionId === 'string' && r.orcaSessionId && typeof r.worktreeId === 'string')
+      .map((r) => ({
+        id: `orca_session_id:${r.orcaSessionId}`,
+        agent: r.agent ?? null,
+        state: String(r.state),
+        workspaceId: r.worktreeId,
+        title: r.title || null,
+        since: Number(r.updatedAt) || 0
+      }))
+  }
+
+  /** One message to one agent. A busy chat queues it; for a terminal it is agent mail, which Orca
+   *  holds while the agent is busy or shows a prompt, a question or a draft. */
+  async send(to: { kind: 'terminal' | 'chat'; id: string }, subject: string, text: string): Promise<AgentDelivery> {
+    // Never a group, a run or a bot: those addresses have a prefix.
+    const valid = to.kind === 'chat' ? /^orca_session_id:[\w-]+$/ : /^\w[\w-]*$/
+    if (!valid.test(to.id)) return { status: 'failed', note: t('w.badTerminal') }
+    let orca: string
+    try {
+      orca = await this.orca()
+    } catch (error) {
+      return { status: 'failed', note: (error as Error).message }
+    }
+    const args =
+      to.kind === 'chat'
+        ? ['agent', 'send', '--id', to.id, '--text', text, '--json']
+        : ['orchestration', 'send', '--from', MAIL_SENDER, '--to', to.id, '--type', 'handoff', '--subject', subject, '--body-file', '-', '--json']
+    let out: Record<string, any> | null
+    try {
+      out = parseJson((await this.run(orca, args, { timeoutMs: 30_000, ...(to.kind === 'terminal' ? { input: text } : {}) })).stdout)
+    } catch (error) {
+      const failure = parseJson((error as CommandError).stdout ?? '')?.error
+      // Only Orca's own refusal, or a command that never started, proves nothing was sent.
+      const started = !['ENOENT', 'EACCES', 'EINVAL', 'E2BIG'].includes(String((error as CommandError).exitCode))
+      const refused = typeof failure?.code === 'string' && !UNKNOWN_OUTCOME.includes(failure.code)
+      return { status: refused || !started ? 'failed' : 'unknown', note: String(failure?.message ?? (error as Error).message).slice(0, 400) }
+    }
+    const result = out?.result ?? out
+    const note = Array.isArray(result?.warnings)
+      ? result.warnings.map((w: unknown) => (typeof w === 'string' ? w : (w as { message?: string })?.message)).filter(Boolean).join(' ').slice(0, 400)
+      : ''
+    const delivery = result?.receipt?.delivery
+    if (delivery === 'admitted_queued') return { status: 'queued' }
+    if (delivery === 'admitted_submitted') return { status: 'accepted' }
+    if (typeof result?.messageId === 'string') return { status: 'mail', ...(note ? { note } : {}) }
+    return { status: 'unknown', note: note || t('w.noReceipt') }
   }
 }
