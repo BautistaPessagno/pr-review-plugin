@@ -7,13 +7,13 @@ import { avatar, h, icon, replace } from './dom.ts'
 
 export class AccountPicker {
   readonly el: HTMLElement = h('span', { class: 'account' })
-  private readonly off: () => void
+  private readonly sub: { dispose(): void }
   private repo = ''
   private seq = 0
 
   /** `onChange`: the shown repository now uses another account, picked here or in another tab. */
   constructor(onChange: () => void) {
-    this.off = orca.plugin.on('account.changed', ({ repo }) => {
+    this.sub = orca.plugin.on('account.changed', ({ repo }) => {
       if (repo.toLowerCase() !== this.repo.toLowerCase()) return
       void this.load(this.repo)
       onChange()
@@ -21,7 +21,7 @@ export class AccountPicker {
   }
 
   dispose(): void {
-    this.off()
+    this.sub.dispose()
   }
 
   async load(repo: string): Promise<void> {

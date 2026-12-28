@@ -938,7 +938,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const gitHub = (await github.forRef(ref)).kind === 'github'
       const [login, logins, chosen] = await Promise.all([
         github.viewer(ref).catch(() => null),
-        gitHub ? accounts.names(ref.host).catch(() => []) : [],
+        gitHub ? accounts.names(ref.host).catch((): string[] => []) : ([] as string[]),
         chosenAccount(ref).catch(() => null)
       ])
       return { login, logins, chosen: chosen && logins.includes(chosen) ? chosen : null }

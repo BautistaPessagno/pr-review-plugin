@@ -4,18 +4,20 @@ import type { PluginRequests } from 'orca'
 import { t } from '../shared/i18n.ts'
 import { h, icon } from './dom.ts'
 import { safeUrl } from './markdown.ts'
-import { repeatLabel, ToastDedupe, toastKey } from './toastDedupe.ts'
 import {
   isForced,
   nextThemePref,
+  repeatLabel,
   resolveScheme,
   sanitizeThemePref,
   THEME_KEY,
   themeIcon,
   themeTitle,
+  ToastDedupe,
+  toastKey,
   type Scheme,
   type ThemePref
-} from './theme.ts'
+} from './bridgeModel.ts'
 
 type Input<K extends keyof PluginRequests> = PluginRequests[K] extends { input: infer I } ? I : undefined
 type Output<K extends keyof PluginRequests> = PluginRequests[K] extends { output: infer O } ? O : null

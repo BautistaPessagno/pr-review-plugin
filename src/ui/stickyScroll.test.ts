@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { isNearBottom, NEAR_BOTTOM_PX, StickyScroll, type ScrollBox } from './stickyScroll.ts'
+import { isNearBottom, NEAR_BOTTOM_PX, StickyScroll, type ScrollBox } from './chatModel.ts'
 
 /** A scroll box like the DOM's: `scrollTop` clamps to [0, scrollHeight - clientHeight]. */
 class FakeBox implements ScrollBox {

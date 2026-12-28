@@ -1,6 +1,6 @@
 // The same toast again while it is up raises a count instead of stacking.
 import { assert, test } from 'orca/testing'
-import { repeatLabel, ToastDedupe, toastKey } from './toastDedupe.ts'
+import { repeatLabel, ToastDedupe, toastKey } from './bridgeModel.ts'
 
 test('a repeated toast is one toast with a ×N count; a closed one starts over', () => {
   const live = new ToastDedupe<{ isConnected: boolean }>()

@@ -10,7 +10,7 @@ import {
   themeIcon,
   themeName,
   themeTitle
-} from './theme.ts'
+} from './bridgeModel.ts'
 
 test('theme pref: only auto, light and dark survive; anything else is auto', () => {
   assert.equal(sanitizeThemePref('light'), 'light')

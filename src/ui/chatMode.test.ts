@@ -1,7 +1,7 @@
 // The Read-only / Allow edits preference: read-only unless stored as edit, saved, and in step
 // with other frames through storage change events.
 import { assert, test } from 'orca/testing'
-import { CHAT_MODE_KEY, ChatModeStore, otherMode, sanitizeChatMode, type ModeStorage } from './chatMode.ts'
+import { CHAT_MODE_KEY, ChatModeStore, otherMode, sanitizeChatMode, type ModeStorage } from './chatModel.ts'
 
 function fakeStorage(initial: Record<string, unknown> = {}) {
   const data = new Map(Object.entries(initial))
