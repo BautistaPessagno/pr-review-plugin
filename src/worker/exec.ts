@@ -44,13 +44,16 @@ export class CommandError extends Error {
   code: string
   exitCode: number | string | null
   stderr: string
+  /** `orca … --json` prints its errors here. */
+  stdout: string
 
-  constructor(message: string, options: { code?: string; exitCode?: number | string | null; stderr?: string } = {}) {
+  constructor(message: string, options: { code?: string; exitCode?: number | string | null; stderr?: string; stdout?: string } = {}) {
     super(message)
     this.name = 'CommandError'
     this.code = options.code ?? 'action_failed'
     this.exitCode = options.exitCode ?? null
     this.stderr = options.stderr ?? ''
+    this.stdout = options.stdout ?? ''
   }
 }
 
@@ -120,7 +123,8 @@ export const runFile: Runner = (file, args, options = {}) =>
               new CommandError(`${name} ${args[0] ?? ''} failed: ${detail.slice(0, 2000)}`, {
                 code,
                 exitCode: error.code ?? null,
-                stderr: String(stderr ?? '')
+                stderr: String(stderr ?? ''),
+                stdout: String(stdout ?? '')
               })
             )
             return
@@ -129,7 +133,7 @@ export const runFile: Runner = (file, args, options = {}) =>
         }
       )
     } catch (error) {
-      reject(new CommandError(`could not start ${file}: ${(error as Error).message}`))
+      reject(new CommandError(`could not start ${file}: ${(error as Error).message}`, { exitCode: (error as { code?: string }).code ?? null }))
       return
     }
     child.stdin?.on('error', () => {

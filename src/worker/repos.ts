@@ -257,6 +257,20 @@ export class Repos {
       }))
   }
 
+  /** How many files of a checkout have uncommitted changes (untracked ones too); null when git
+   *  can't say. */
+  async changesIn(dir: string): Promise<number | null> {
+    const wsl = wslPath(dir)
+    try {
+      const git = wsl ? 'wsl.exe' : await this.deps.git()
+      const args = ['--no-optional-locks', 'status', '--porcelain']
+      const { stdout } = await this.deps.run(git, wsl ? [...wsl.gitArgs, ...args] : ['-C', dir, ...args], { timeoutMs: 10_000 })
+      return stdout.split('\n').filter((line) => line.trim()).length
+    } catch {
+      return null
+    }
+  }
+
   /** The path of a workspace row by id (local only). */
   async pathOf(workspaceId: string): Promise<string | null> {
     const row = (await this.listWorkspaces()).find((r) => r.id === workspaceId)

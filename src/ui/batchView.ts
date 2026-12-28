@@ -129,8 +129,6 @@ export class BatchView {
       number: 0,
       batch: { id: this.id, prs: () => this.prs },
       files: () => this.mentionFiles(),
-      launchAgent: async () => false,
-      agentWorkspace: async () => null,
       close: () => this.toggleChat(false),
       quickPrompts: batchQuickPrompts,
       emptyTitle: () => t('batch.chatEmptyTitle'),

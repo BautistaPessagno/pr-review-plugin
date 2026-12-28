@@ -4,7 +4,7 @@
 import { isCommentKind, ownsComment, type CommentKind } from './shared/comments.ts'
 import { tmpdir } from 'node:os'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentChoice, AgentId, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent } from './protocol.ts'
+import type { AgentChoice, AgentId, AgentWorkspace, ChatAttachment, ChatMode, DefinitionResult, DiffFileWire, HandoffContent, HandoffWorkspace, ImagePayload, InlineCommentInput, MergeMethod, PrDetail, PrSummary, ReviewEvent, RunningAgent } from './protocol.ts'
 import { isUpload, uploadName, UPLOAD_MAX_FILES } from './shared/attach.ts'
 import { UploadStore } from './worker/uploads.ts'
 import { parseDiff } from './shared/diff.ts'
@@ -29,7 +29,7 @@ import {
 import { isLookupSymbol } from './shared/symbols.ts'
 import { AGENTS, Catalogs, claudeConfigDir, isAgentId, isChatMode, isEffort, isModelId, readClaudeFiles, wireModel } from './worker/agents.ts'
 import { modeRules, type Checkout } from './worker/modes.ts'
-import { ChatManager } from './worker/chat.ts'
+import { AgentMessenger, ChatManager, handoffPrompt, orcaCommand } from './worker/chat.ts'
 import { CACHE_TTL_MS, cacheRepo, listCacheKey, prCacheKey, repoOfKey, TtlCache } from './worker/cache.ts'
 import { checkLogTarget, checkRunReport, cleanGitLabTrace, cleanLog, gitLabLogTarget, trimLog } from './worker/checks.ts'
 import { findDefinitions, LocalSource, RemoteSource } from './worker/definition.ts'
@@ -37,7 +37,7 @@ import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spaw
 import { GitHub, contentsPath } from './worker/github.ts'
 import { GitLab } from './worker/gitlab.ts'
 import { CodeHost } from './worker/gitlab.ts'
-import { GhAccounts } from './worker/accounts.ts'
+import { GhAccounts, tokenEnv } from './worker/accounts.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
 import { writeBatchPointer, writePointer } from './worker/pointer.ts'
 import {
@@ -397,6 +397,78 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
   }
   const loadPr = async (ref: RepoRef, number: number, maxAge = PR_TTL_MS, signal?: AbortSignal) =>
     (await loadPrEntry(ref, number, maxAge, signal)).value
+
+  /** Adds the uncommitted files that make switching its branch unsafe. */
+  const handoffWorkspace = async (ws: AgentWorkspace): Promise<HandoffWorkspace> => {
+    const dir = ws.onHeadBranch ? null : await repos.pathOf(ws.workspaceId)
+    return { ...ws, changes: dir ? await repos.changesIn(dir) : null }
+  }
+
+  const messenger = new AgentMessenger({ run: deps.run, orca: () => resolve(orcaCommand(deps.platform ?? process.platform)) })
+
+  /** The agents open in these workspaces. Terminals come from Orca's plugin API; chats from the
+   *  `orca` command when it works, since the API does not say how to address them. */
+  const runningAgents = async (workspaces: HandoffWorkspace[], only?: string) => {
+    const [lists, chats] = await Promise.all([
+      Promise.all(workspaces.map(async (ws) => (await orca.host.call('agents.list', { workspaceId: ws.workspaceId })).agents)).catch(() => null),
+      workspaces.length > 0 ? messenger.chats(only).catch(() => null) : null
+    ])
+    const running = lists?.flatMap((rows, i): RunningAgent[] => {
+      const workspace = workspaces[i]
+      const agentOf = (raw: { agent: string | null; title: string | null; state: string }) => {
+        const known = Object.values(AGENTS).find((a) => a.orcaAgent === raw.agent)
+        return {
+          agent: known?.id ?? null,
+          label: known?.label ?? (raw.agent ? raw.agent[0].toUpperCase() + raw.agent.slice(1) : t('w.anAgent')),
+          title: raw.title,
+          // Anything but idle or working needs a person first.
+          state: raw.state === 'done' ? ('idle' as const) : raw.state === 'working' ? ('working' as const) : ('waiting' as const),
+          workspace
+        }
+      }
+      const mine = chats
+        ? chats.filter((c) => c.workspaceId === workspace.workspaceId).map((c) => ({ ...agentOf(c), kind: 'chat' as const, id: c.id, since: c.since }))
+        : rows.filter((r) => !r.terminalId).map((r) => ({ ...agentOf(r), kind: 'chat' as const, id: '', since: r.stateStartedAt }))
+      const terminals = rows
+        .filter((r) => r.terminalId)
+        .map((r) => ({ ...agentOf(r), kind: 'terminal' as const, id: r.terminalId as string, since: r.stateStartedAt }))
+      return [...terminals, ...mine].sort((a, b) => b.since - a.since)
+    })
+    return { running: running ?? null, canSend: chats !== null }
+  }
+
+  /** The login a hand-off's `gh` commands must name: only when there are several to choose from. */
+  const handoffAccount = async (ref: RepoRef) => {
+    const [account, logins] = await Promise.all([accounts.forRepo(ref), accounts.names(ref.host).catch((): string[] => [])])
+    // It goes into commands the agent runs in a shell.
+    if (!account || logins.length < 2 || !/^[\w-]+$/.test(account.login)) return null
+    return { login: account.login, host: ref.host, variable: Object.keys(tokenEnv(ref.host, ''))[0] }
+  }
+
+  /** The text of a hand-off, and the workspace it is about, read again now. */
+  const composeHandoff = async (input: HandoffContent & { repo: string; number: number; workspaceId?: string }, running?: RunningAgent['kind']) => {
+    const ref = refOf(input)
+    const pr = await loadPr(ref, numberOf(input))
+    const list = await repos.workspacesFor(ref, pr.headRefName)
+    const picked = input.workspaceId ? list.find((w) => w.workspaceId === input.workspaceId) : list[0]
+    if (!picked) {
+      fail('not_permitted', input.workspaceId ? t('w.workspaceGone') : t('w.noAgentWorkspace', { repo: repoSlug(ref), branch: pr.headRefName }))
+    }
+    const target = await handoffWorkspace(picked)
+    const gitlab = await isGitLab(ref.host)
+    const text = handoffPrompt({
+      slug: repoSlug(ref),
+      pr,
+      gitlab,
+      account: gitlab ? null : await handoffAccount(ref),
+      target,
+      instructions: typeof input.instructions === 'string' ? input.instructions : '',
+      attachments: validAttachments(input.attachments),
+      answer: typeof input.answer === 'string' ? input.answer : '',
+      ...(running ? { running } : {})
+    })
+    return { target, text, subject: `${gitlab ? 'Merge' : 'Pull'} request ${repoSlug(ref)}${gitlab ? '!' : '#'}${pr.number}` }
+  }
 
   /** A PR's row in the Batch Hub: the full PR when it is cached anyway, else one light `gh` call.
    *  Keyed by the PR alone, so every group showing it shares the row. */
@@ -1260,41 +1332,49 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       return { opened: true, path: out.path, workspaceId: out.workspaceId }
     }),
 
-    orca.panels.handle('pr.agentWorkspace', async (input) => {
-      const ref = refOf(input)
-      const list = await repos.workspacesFor(ref, typeof input.headRefName === 'string' ? input.headRefName : undefined)
-      return { workspace: list[0] ?? null }
+    orca.panels.handle('pr.agentWorkspaces', async (input) => {
+      const list = await repos.workspacesFor(refOf(input), input.headRefName)
+      const workspaces = await Promise.all(list.map(handoffWorkspace))
+      return { workspaces, ...(await runningAgents(workspaces)) }
+    }),
+
+    orca.panels.handle('pr.handoffMessage', async (input) => ({
+      text: (await composeHandoff(input, input.kind === 'chat' ? 'chat' : 'terminal')).text
+    })),
+
+    orca.panels.handle('pr.sendToAgent', async (input) => {
+      const kind = input.kind === 'chat' ? 'chat' : 'terminal'
+      const { target, text, subject } = await composeHandoff(input, kind)
+      // Last, so little can change in between: is it still open, and free of prompts?
+      const { running, canSend } = await runningAgents([target], target.workspaceId)
+      if (!canSend) return { status: 'failed' as const, note: t('w.noOrcaCommand') }
+      const agent = running?.find((a) => a.kind === kind && a.id === input.id)
+      if (!running) fail('not_permitted', t('w.agentUnknown'))
+      if (!agent) fail('not_found', t('w.agentGone'))
+      if (agent.state === 'waiting') fail('not_permitted', t('w.agentWaiting', { agent: agent.label }))
+      return messenger.send(agent, subject, text)
+    }),
+
+    orca.panels.handle('pr.goToAgent', async (input) => {
+      if (typeof input.terminalId === 'string' && input.terminalId) {
+        return { shown: (await orca.host.call('terminal.focus', { terminalId: input.terminalId })).focused }
+      }
+      if (typeof input.workspaceId !== 'string' || !(await repos.pathOf(input.workspaceId))) fail('not_found', t('w.workspaceGone'))
+      await orca.host.call('workspace.open', { workspaceId: input.workspaceId })
+      return { shown: true }
     }),
 
     orca.panels.handle('pr.launchAgent', async (input) => {
-      const ref = refOf(input)
-      const number = numberOf(input)
-      const pr = await loadPr(ref, number)
-      const [target] = await repos.workspacesFor(ref, pr.headRefName)
-      if (!target) {
-        fail('not_permitted', t('w.noAgentWorkspace', { repo: repoSlug(ref), branch: pr.headRefName }))
-      }
-      // The agent picked in the chat bar; Orca starts it with its own model settings, since
+      // Read again: the branch and the uncommitted files may have changed since the form opened.
+      const { target, text } = await composeHandoff(input)
+      // The agent picked in the form; Orca starts it with its own model settings, since
       // `agent.launch` takes no model or effort.
       const choice = validChoice(input.agent)
       const agent = choice ? AGENTS[choice.agent].orcaAgent : ((await setting('launchAgent')) ?? 'claude')
-      const slug = repoSlug(ref)
-      const lines = [
-        `You are working on GitHub pull request ${slug}#${number}: "${pr.title}" (${pr.url}).`,
-        `Head branch: ${pr.headRefName} → base: ${pr.baseRefName}.`,
-        target.onHeadBranch
-          ? 'This workspace is checked out on the PR head branch.'
-          : `This workspace is on branch ${target.branch ?? 'unknown'}, not the PR head branch: check out ${pr.headRefName} first (for example \`gh pr checkout ${number}\`) before changing code.`,
-        `Read the PR with \`gh pr view ${number} --repo ${slug} --comments\` and \`gh pr diff ${number} --repo ${slug}\`.`,
-        '',
-        typeof input.instructions === 'string' && input.instructions.trim()
-          ? input.instructions.trim().slice(0, 20_000)
-          : 'Address the review feedback on this PR. Summarize what you plan to change before editing.'
-      ]
       const { terminalId } = await orca.host.call('agent.launch', {
         workspaceId: target.workspaceId,
         agent,
-        prompt: lines.join('\n')
+        prompt: text
       })
       const known = choice?.agent ?? (Object.values(AGENTS).find((a) => a.orcaAgent === agent)?.id ?? null)
       return {

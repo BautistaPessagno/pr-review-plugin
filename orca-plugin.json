@@ -187,7 +187,7 @@
       },
       {
         "key": "launchAgent",
-        "title": "Agent for \"Launch agent in workspace\"",
+        "title": "Agent for \"Hand off to agent\"",
         "description": "Which agent CLI Orca starts in the PR's workspace when you want an agent to edit code.",
         "type": "string",
         "default": "claude",
@@ -249,6 +249,9 @@
     },
     {
       "kind": "agent:launch"
+    },
+    {
+      "kind": "agent:read"
     },
     {
       "kind": "storage:own"
