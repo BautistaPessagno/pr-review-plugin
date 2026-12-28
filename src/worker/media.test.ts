@@ -289,3 +289,18 @@ test('the token is asked once and a failure means no header', async () => {
   assert.ok(!isGitHubHost('github.com.evil.example'))
   assert.ok(!isGitHubHost('notgithub.com'))
 })
+
+test('an attachment the first token cannot see is retried with the other logins, on GitHub only', async () => {
+  const url = 'https://github.com/user-attachments/assets/abc'
+  const other = 'https://images.example.com/gone.png'
+  const hops: (string | undefined)[] = []
+  const transport: Transport = async (at, headers) => {
+    hops.push(headers.Authorization)
+    return at.href === url && headers.Authorization === 'Bearer personal' ? reply(200, { 'content-type': 'image/png' }, [PNG]) : reply(404, {})
+  }
+  const media = new Media({ transport, lookup: publicLookup, token: async () => 'work', otherTokens: async () => ['client', 'personal'] })
+  assert.equal((await media.fetchImage(url)).mime, 'image/png')
+  assert.deepEqual(hops, ['Bearer work', 'Bearer client', 'Bearer personal'])
+  await assert.rejects(media.fetchImage(other), (e: unknown) => e instanceof MediaError && e.code === 'not_found')
+  assert.deepEqual(hops.slice(3), [undefined])
+})

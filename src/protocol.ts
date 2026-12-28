@@ -426,10 +426,10 @@ declare module 'orca' {
     /** Remembers a repo the user picked or typed. */
     'repo.remember': { input: { repo: string }; output: { options: RepoOption[] } }
     /** Answers from the worker's cache for a few minutes unless `force` (Refresh). `cachedAt`
-     *  says when GitHub was read (the worker's clock, ms). */
+     *  says when GitHub was read (the worker's clock, ms); `viewer` is the login used for `repo`. */
     'pr.list': {
       input: { repo: string; state: ListState; search?: string; limit?: number; force?: boolean }
-      output: { prs: PrSummary[]; cachedAt?: number }
+      output: { prs: PrSummary[]; cachedAt?: number; viewer: string | null }
     }
     /** From the worker's cache (5 minutes, dropped by any change to the PR) unless `force`. */
     'pr.get': { input: { repo: string; number: number; force?: boolean }; output: PrDetail & { cachedAt?: number } }

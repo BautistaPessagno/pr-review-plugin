@@ -14,15 +14,17 @@ import type { RunOptions, Spawner, StreamingChild } from './worker/exec.ts'
 import { LIST_FIELDS, PR_LIST_FIELDS, toCommits, toReviewers } from './worker/github.ts'
 import { batchIdFor } from './shared/keys.ts'
 
-type Call = { file: string; args: string[]; input?: string; cwd?: string }
+type Call = { file: string; args: string[]; input?: string; cwd?: string; env?: Record<string, string> }
 type Reply = string | Error | ((call: Call) => string | Error)
 
 function fakeRunner(routes: [RegExp, Reply][]) {
   const calls: Call[] = []
   const run = async (file: string, args: readonly string[], options: RunOptions = {}) => {
-    const call: Call = { file, args: [...args], input: options.input, cwd: options.cwd }
-    calls.push(call)
+    const call: Call = { file, args: [...args], input: options.input, cwd: options.cwd, ...(options.env ? { env: options.env } : {}) }
     const line = `${path.basename(file)} ${args.join(' ')}`
+    // One login unless a test routes more: accounts.test.ts covers how it is picked.
+    if (line.startsWith('gh auth status ') && !routes.some(([re]) => re.test(line))) return { stdout: '{"hosts":{}}', stderr: '' }
+    calls.push(call)
     for (const [re, reply] of routes) {
       if (!re.test(line)) continue
       const out = typeof reply === 'function' ? reply(call) : reply
@@ -288,6 +290,23 @@ test('pr.list runs gh pr list and summarizes checks', async () => {
   assert.equal(pr.diffStats?.dominant, 'docs')
   assert.equal(pr.diffStats?.truncated, undefined)
   assert.deepEqual(mounted.refusals, [])
+  await mounted.deactivate()
+})
+
+test('a repo only another gh login sees is read, and commented on, as that login', async () => {
+  const asErin = (reply: string) => (call: Call) => (call.env?.GH_TOKEN === 'token-erin' ? reply : new Error('gh failed: Not Found (HTTP 404)'))
+  const w = worker([
+    [/^gh auth status --hostname github\.com --json hosts$/, JSON.stringify({ hosts: { 'github.com': [{ login: 'work', active: true, state: 'success' }, { login: 'erin', active: false, state: 'success' }] } })],
+    [/^gh auth token --hostname github\.com --user erin$/, 'token-erin\n'],
+    [/^gh api --hostname github\.com repos\/octo\/demo --jq \.full_name$/, asErin('octo/demo\n')],
+    [/^gh pr list --repo octo\/demo /, asErin(LIST_JSON)],
+    [/^gh pr comment 7 --repo octo\/demo /, asErin('https://github.com/octo/demo/pull/7#issuecomment-1\n')]
+  ])
+  const mounted = await w.mount()
+  const list = await mounted.request('pr.list', { repo: REPO, state: 'open' })
+  assert.equal(list.prs[0].number, 7)
+  assert.equal(list.viewer, 'erin')
+  await mounted.request('pr.comment', { repo: REPO, number: 7, body: 'hi' })
   await mounted.deactivate()
 })
 

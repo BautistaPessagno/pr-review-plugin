@@ -261,13 +261,17 @@ export class PanelApp {
     this.error = null
     this.renderList()
     try {
-      const { prs } = await request(
+      const { prs, viewer } = await request(
         'pr.list',
         { repo, state: this.prefs.filter === 'closed' ? 'closed' : 'open', limit: 100, ...(force ? { force: true } : {}) },
         { timeoutMs: 60_000 }
       )
       if (seq !== this.listSeq) return
       this.prs = prs
+      if (this.ctx && viewer) {
+        this.ctx.viewer = viewer
+        this.root.querySelector('.list-foot')?.replaceWith(this.footEl())
+      }
     } catch (error) {
       if (seq !== this.listSeq) return
       this.prs = []

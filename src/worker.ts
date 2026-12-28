@@ -37,6 +37,7 @@ import { CommandError, resolveBinary, runFile, spawnFile, type Runner, type Spaw
 import { GitHub, contentsPath } from './worker/github.ts'
 import { GitLab } from './worker/gitlab.ts'
 import { CodeHost } from './worker/gitlab.ts'
+import { GhAccounts } from './worker/accounts.ts'
 import { Media, MediaError, mimeForPath, type MediaDeps } from './worker/media.ts'
 import { writeBatchPointer, writePointer } from './worker/pointer.ts'
 import {
@@ -349,8 +350,9 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
     if (host === 'github.com') return false
     return /(^|\.)gitlab\./i.test(host) || host === await gitLabHost()
   }
+  const accounts = new GhAccounts({ run: deps.run, gh, now: deps.now })
   const github = new CodeHost({
-    github: new GitHub({ run: deps.run, gh }),
+    github: new GitHub({ run: deps.run, gh, accounts }),
     gitlab: new GitLab({ run: deps.run, glab }),
     isGitLab
   })
@@ -423,6 +425,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   const media = new Media({
     token: async () => (await deps.run(await gh(), ['auth', 'token', '--hostname', 'github.com'], { timeoutMs: 10_000 })).stdout,
+    otherTokens: async () => (await accounts.others('github.com')).map((a) => a.token),
     ...deps.media
   })
   const mediaFail = (error: unknown): never => {
@@ -736,7 +739,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
 
   // ---------------------------------------------------------------- status bar: the branch's PR
 
-  const branchPrs = new BranchPrs({ run: deps.run, gh, glab, isGitLab })
+  const branchPrs = new BranchPrs({ run: deps.run, gh, accounts, glab, isGitLab })
   const statusOn = deps.statusBar !== false && orca.host.has('statusBar.update')
   let statusSeq = 0
   let lastStatus = ''
@@ -934,9 +937,12 @@ export function activateWith(orca: OrcaWorkerApi, deps: WorkerDeps): { dispose()
       const state = input.state === 'closed' || input.state === 'all' ? input.state : 'open'
       const key = listCacheKey(cacheRepo(ref), state, input.search, input.limit)
       const hit = input.force ? null : listCache.get(key)
-      if (hit) return { prs: hit.value, cachedAt: hit.at }
-      const prs = await github.listPrs(ref, state, { search: input.search, limit: input.limit, signal })
-      return { prs, cachedAt: listCache.set(key, prs).at }
+      if (hit) return { prs: hit.value, cachedAt: hit.at, viewer: await github.viewer(ref).catch(() => null) }
+      const [prs, viewer] = await Promise.all([
+        github.listPrs(ref, state, { search: input.search, limit: input.limit, signal }),
+        github.viewer(ref).catch(() => null)
+      ])
+      return { prs, cachedAt: listCache.set(key, prs).at, viewer }
     }),
 
     orca.panels.handle('pr.get', async (input, { signal }) => {

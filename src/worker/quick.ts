@@ -4,6 +4,7 @@
 import type { ChecksSummary } from '../protocol.ts'
 import { t } from '../shared/i18n.ts'
 import { repoSlug, type RepoRef } from '../shared/keys.ts'
+import type { GhAccounts } from './accounts.ts'
 import { summarizeChecks } from './checks.ts'
 import { CommandError, type Runner } from './exec.ts'
 import { isLocal, normalizeBranch, type WorkspaceRow } from './repos.ts'
@@ -123,9 +124,9 @@ export function isNoPrError(error: unknown): boolean {
 export class BranchPrs {
   private cache = new Map<string, { at: number; pr: BranchPr | null }>()
   private pending = new Map<string, Promise<BranchPr | null>>()
-  private readonly deps: { run: Runner; gh: () => Promise<string>; glab?: () => Promise<string>; isGitLab?: (host: string) => Promise<boolean>; now?: () => number }
+  private readonly deps: { run: Runner; gh: () => Promise<string>; accounts?: GhAccounts; glab?: () => Promise<string>; isGitLab?: (host: string) => Promise<boolean>; now?: () => number }
 
-  constructor(deps: { run: Runner; gh: () => Promise<string>; glab?: () => Promise<string>; isGitLab?: (host: string) => Promise<boolean>; now?: () => number }) {
+  constructor(deps: { run: Runner; gh: () => Promise<string>; accounts?: GhAccounts; glab?: () => Promise<string>; isGitLab?: (host: string) => Promise<boolean>; now?: () => number }) {
     this.deps = deps
   }
 
@@ -179,8 +180,10 @@ export class BranchPrs {
     if (await this.deps.isGitLab?.(ref.host)) return this.fetchGitLab(ref, branch)
     const gh = await this.deps.gh()
     const slug = repoSlug(ref)
+    const env = await this.deps.accounts?.env(ref)
     const { stdout } = await this.deps.run(gh, ['pr', 'view', '--repo', slug, '--json', BRANCH_PR_FIELDS, '--', branch], {
-      timeoutMs: 20_000
+      timeoutMs: 20_000,
+      ...(env ? { env } : {})
     })
     let raw: Record<string, unknown>
     try {
